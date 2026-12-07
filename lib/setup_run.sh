@@ -40,7 +40,7 @@ check_and_record_env() {
   # harmless warnings on stderr.
   local rc=0
   err=$(in_env 'bad=0
-                for c in phenix.refine phenix.mtz.dump phenix.ready_set phenix.composite_omit_map \
+                for c in phenix.refine phenix.mtz.dump phenix.ready_set phenix.composite_omit_map phenix.python \
                          qfit_protein qfit_final_refine_xray.sh create_restraints_file.py \
                          redistribute_cull_low_occupancies; do
                   command -v "$c" >/dev/null || { echo "not found: $c"; bad=1; }
