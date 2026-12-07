@@ -16,9 +16,12 @@ Usage: $0 -r RUN_DIR [-l STATE]
 
   complete  all stages done; DETAIL shows the final R-free change vs the
             pre-qFit refinement
-  flagged   all stages done, but the final R-free rose above the limit
-            (POST_RFREE_* in the config); inspect before using the model
-  rejected  stopped by the pre-qFit R-free gate (PRE_RFREE_*); not retried
+  flagged   all stages done, but the final R-free rose by at least
+            RFREE_MAX_INCREASE (config); inspect before using the model
+  rejected  stopped by the pre-qFit R-free gate (PRE_RFREE_GATE); not retried
+
+  Structures whose inputs were fixed end with "| fixes: ..." (<id>_fixes.txt).
+  -l fixed lists them, whatever their state.
 EOF
   exit 1
 }
@@ -38,7 +41,7 @@ ids="${RUN_DIR}/run_info/ids.txt"
 # One line per structure: ID, overall state, stage, detail. (A function, not
 # inline in $(...): bash 3.2 cannot parse `case` inside command substitution.)
 build_rows() {
-  local id d overall where detail s st rf
+  local id d overall where detail s st rf fx
   while IFS= read -r id; do
     d="${RUN_DIR}/structures/${id}"
     overall=complete; where="-"; detail=""
@@ -65,12 +68,17 @@ build_rows() {
       esac
       break
     done
+    fx=$(ls "${d}"/*_fixes.txt 2>/dev/null | head -n 1)
+    [ -n "${fx}" ] && detail="${detail:+${detail} }| fixes: $(cut -f1 "${fx}" | paste -sd, -)"
     printf '%s\t%s\t%s\t%s\n' "${id}" "${overall}" "${where}" "${detail}"
   done < "${ids}"
 }
 rows=$(build_rows)
 
-if [ -n "${LIST}" ]; then
+if [ "${LIST}" = fixed ]; then
+  awk -F'\t' '$4 ~ /\| fixes: / {print $1}' <<< "${rows}"
+  exit 0
+elif [ -n "${LIST}" ]; then
   awk -F'\t' -v s="${LIST}" '$2 == s {print $1}' <<< "${rows}"
   exit 0
 fi

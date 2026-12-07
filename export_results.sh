@@ -45,7 +45,7 @@ for v in "${RUN_DIR}"/run_info/submissions/*/versions.txt; do
 done
 
 summary="${OUT_DIR}/summary.tsv"
-printf 'id\tstate\tpre_rfree\tfinal_rfree\tchange\tmissing_files\n' > "${summary}"
+printf 'id\tstate\tpre_rfree\tfinal_rfree\tchange\tfixes\tmissing_files\n' > "${summary}"
 n_done=0; n_flag=0; n_skip=0; n_missing=0
 
 while IFS= read -r ID; do
@@ -69,10 +69,12 @@ while IFS= read -r ID; do
     "${id}_qFit.pdb" "${id}_qFit.mtz" "${id}_qFit.log"        # final refinement
     qFit_occupancy.params "${id}_rfree.txt"
   )
-  # Only present for some structures. (Not <id>-sf.cif: the deposited
-  # reflection file, converted to <id>.mtz, which every refinement used; it
-  # can be downloaded again from the PDB.)
-  optional=("${id}.fa")
+  # Only present for some structures: the input fixes (<id>.pdb and <id>.mtz
+  # are then the fixed inputs). Not <id>-sf.cif: the deposited reflection
+  # file, converted to <id>.mtz, which every refinement used; it can be
+  # downloaded again from the PDB.
+  optional=("${id}.fa" "${id}_fixes.txt" "${id}_excluded_residues.txt"
+            "${id}.original.pdb" "${id}.original.mtz")
 
   out="${OUT_DIR}/${ID}"
   mkdir -p "${out}/logs"
@@ -96,9 +98,11 @@ while IFS= read -r ID; do
     echo "  ${ID}: missing ${missing[*]}" >&2
     n_missing=$((n_missing + 1))
   fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${ID}" "${state}" \
+  fixes=""
+  [ -f "${d}/${id}_fixes.txt" ] && fixes=$(cut -f1 "${d}/${id}_fixes.txt" | paste -sd, -)
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${ID}" "${state}" \
     "$(marker_value "${rf}" pre_rfree)" "$(marker_value "${rf}" final_rfree)" \
-    "$(marker_value "${rf}" change)" "$(IFS=,; echo "${missing[*]:-}")" >> "${summary}"
+    "$(marker_value "${rf}" change)" "${fixes}" "$(IFS=,; echo "${missing[*]:-}")" >> "${summary}"
   n_done=$((n_done + 1))
   [ "${state}" = flagged ] && n_flag=$((n_flag + 1))
 done < "${ids}"

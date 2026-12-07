@@ -7,12 +7,14 @@ For each structure, three stages run in order, one job each:
 
 | # | Stage (job) | What it does | Main outputs |
 |---|---|---|---|
-| 1 | `pre_qfit` | fetch inputs (or copy them from `INPUT_DIR`), `phenix.ready_set`, `phenix.refine` (8 macro cycles, sites + ADP + occupancies, riding H, X-ray/restraint weight optimization), `phenix.composite_omit_map` | `<id>.updated_refine_001.pdb`, `composite_omit_map.mtz` |
+| 1 | `pre_qfit` | fetch inputs (or copy them from `INPUT_DIR`), [input fixes](#input-fixes), `phenix.ready_set`, `phenix.refine` (8 macro cycles, sites + ADP + occupancies, riding H, X-ray/restraint weight optimization), `phenix.composite_omit_map` | `<id>.updated_refine_001.pdb`, `composite_omit_map.mtz` |
 | 2 | `qfit` | `qfit_protein` on the composite omit map, default settings | `multiconformer_model2.pdb` |
 | 3 | `post_qfit` | `qfit_final_refine_xray.sh` from the fork | `<id>_qFit.pdb`, `<id>_qFit.mtz`, `<id>_qFit.log`, `<id>_rfree.txt` |
 
 The inputs and qFit's output are used as they are: no files are modified
-between stages.
+between stages. The one exception is the [input fixes](#input-fixes): deposited
+files that Phenix cannot process are fixed in a defined, recorded way before
+refinement.
 
 A stage fails when a tool fails or an expected output is missing, and `post_qfit` fails if the final refinement used a different free set than the pre-qFit refinement.
 
@@ -29,6 +31,44 @@ Both checks use the criterion of the RINFAIRE study: a structure whose R-free ro
 - **Flagged** means the final model has a higher R-free than the pre-qFit model. It does not prove that qFit made the model worse: the final refinement (`qfit_final_refine_xray.sh`) uses a different protocol from the pre-qFit refinement, which can change R-free by itself, in both directions. Inspect flagged structures before using them; decide in the analysis whether to exclude them.
 
 The numbers are in `<id>_rfree.txt` (`pre_rfree`, `final_rfree`, `change`, `limit`, `verdict`) and in `status.sh`. The limit is `RFREE_MAX_INCREASE` in the config.
+
+### Input fixes
+
+Some deposited entries cannot be processed as they are. With `FIX_INPUTS=true`
+(the default) `pre_qfit` fixes the known problems before refinement
+(`stages/fix_inputs.py`). Each fix:
+
+- is triggered by a check of the input files, never by a PDB ID;
+- is the same for every structure that needs it;
+- keeps the deposited file as `<id>.original.pdb` / `<id>.original.mtz`;
+- is recorded in `<id>_fixes.txt`: one line per fix, its name and a sentence
+  you can use in a methods section.
+
+| Fix (name in `<id>_fixes.txt`) | Applied when | What is done | e.g. |
+|---|---|---|---|
+| `removed_UNX`, `removed_UNL` | the model has UNX (unknown atom or ion) or UNL (unknown ligand) atoms: placeholders without chemistry that Phenix cannot process | the atoms are removed, with their `LINK` and `CONECT` records; residues within 5 Å of them are listed in `<id>_excluded_residues.txt` (same asymmetric unit) | 1XI3, 7RUO, 3ECF |
+| `mtz_from_sf_cif` | there is no `<id>.mtz` (Phenix could not convert `<id>-sf.cif`), or it has no usable data or R-free flags | `<id>.mtz` is written from `<id>-sf.cif`: the data block that holds the deposited test set, its observed and free rows, the space group from the model, exact duplicate rows (e.g. Friedel mates) dropped | 4J79, 4J82, 4CW9, 1F4N, 3WWF |
+| `mtz_rebuilt` | as above, but there is no sf.cif (e.g. an mtz from `INPUT_DIR`) | `<id>.mtz` is written again from its data array | |
+| `rfree_flags_generated` | the data have no test set (no flags, or all flags equal) | a test set is generated with Phenix's defaults (10% of reflections, at most 2,000, lattice symmetry) and a fixed random seed, so every run gets the same set | 1N0Q, 2VM1 |
+
+**Generated test sets.** The deposited model was refined against these
+reflections, so its R-free is biased low: in 7 such structures, R-free equalled
+R-work for the deposited model (gap ~0, against a median 0.030 with deposited
+test sets) and rose by a median 0.017 in the pre-qFit refinement as the bias
+wore off. The **pre-qFit gate is therefore not applied** to them (its log says
+so). The post-qFit check still is: after the pre-qFit refinement, their R-free
+change through qFit was within the range of structures with deposited test sets.
+Compare their absolute R-free values with other structures with care;
+`status.sh` and `summary.tsv` mark them.
+
+Not fixed automatically, because they need a judgement: data without sigmas or
+without structure factors (e.g. NMR entries), duplicate reflections with
+different values (unmerged or anomalous data), covalent or non-standard
+ligands. These fail at `pre_qfit` with the problem named. See
+[Structures that need a manual fix](#structures-that-need-a-manual-fix).
+
+With `FIX_INPUTS=false`, a structure that needs a fix fails at `pre_qfit`,
+naming the problem, and no file is changed.
 
 ## 1. Build the container (once per version)
 
@@ -115,17 +155,27 @@ ID         STATE        STAGE      DETAIL
 3XYZ       flagged      -          R-free 0.1971 -> 0.2257 (+0.0286, limit +0.025)
 2XYZ       failed       qfit       exit code 3; ERROR: ... | .../structures/2XYZ/logs/qfit.log
 5JKL       rejected     pre_qfit   pre-qFit refinement raised R-free from 0.2100 to 0.2450 (limit +0.025); ... | ...
+1N0Q       complete     -          R-free 0.1916 -> 0.1879 (-0.0037, limit +0.025) | fixes: mtz_from_sf_cif,rfree_flags_generated
 3DEF       running      post_qfit  since 2026-11-18 09:12:40 (job 4411_3)
 4GHI       interrupted  qfit       job 4410_4 ended without a status (killed, timed out or out of memory?) | ...
 ```
 
 `-l failed` (or `flagged`, `rejected`, `interrupted`, `pending`, ...) prints
-just those IDs.
+just those IDs. `-l fixed` lists the structures with input fixes.
 
 **To retry, run the same submit command again** (without `-c`). Finished
 (including flagged) and rejected structures are skipped, and so are finished
 stages: a structure that failed in
 `qfit` restarts at `qfit`.
+
+### Structures that need a manual fix
+
+When a structure fails for a reason that needs a judgement (the log names the
+problem), don't edit its files in the run. Fix the inputs by hand in a separate
+folder laid out like `INPUT_DIR` (`<dir>/<ID>/<id>.pdb` and `<id>.mtz` or
+`<id>-sf.cif`), write down what you changed and why, and run those structures
+as a separate run with `INPUT_DIR` pointing to that folder. The main run stays
+untouched, and the manual fix is documented next to its inputs.
 
 ## Results
 Each structure's files are in `<run_dir>/structures/<ID>/`:
@@ -136,6 +186,9 @@ Each structure's files are in `<run_dir>/structures/<ID>/`:
 | `<id>_rfree.txt` | post-qFit R-free check (values and verdict) |
 | `multiconformer_model2.pdb` | qFit's output (input to final refinement) |
 | `<id>.updated_refine_001.pdb` | pre-qFit refined model (qFit's input) |
+| `<id>_fixes.txt` | input fixes, if any: name and methods sentence per line |
+| `<id>_excluded_residues.txt` | residues near removed UNX/UNL atoms, to leave out of the analysis |
+| `<id>.original.pdb`, `<id>.original.mtz` | deposited inputs, if a fix changed them |
 
 qFit's segment step can give two altloc labels identical coordinates in a residue, so that each conformer path stays continuous through a segment (merging them would break the peptide links between conformers). These copies are kept; refinement moves them slightly apart (typically 0.1–0.3 Å). When counting alternate conformations, count conformers as distinct only above a heavy-atom RMSD threshold (e.g. 0.5 Å).
 
@@ -146,6 +199,7 @@ cd <run_dir>/structures
 cat */*_rfree.txt                            # R-free check: values and verdict
 grep -H "R-free gate:" */logs/pre_qfit.log   # pre-qFit gate
 grep -H "free set:" */logs/post_qfit.log     # free-set % in both refinements
+cat */*_fixes.txt                            # input fixes
 ```
 
 ## Export a clean dataset
@@ -163,7 +217,7 @@ given. Run it again at any time; files are overwritten with the current ones.
 
 ```
 <out_dir>/
-├── summary.tsv          # id, state (complete|flagged), pre-qFit and final R-free, change, missing files
+├── summary.tsv          # id, state (complete|flagged), pre-qFit and final R-free, change, fixes, missing files
 ├── run_info/            # config.sh, ids.txt, versions_<launch>.txt
 └── <ID>/
     ├── <id>.pdb, <id>.mtz, <id>.fa                   # inputs (.fa if present)
@@ -173,6 +227,8 @@ given. Run it again at any time; files are overwritten with the current ones.
     ├── multiconformer_model2.pdb, qfit.log           # qFit output and log
     ├── <id>_qFit.{pdb,mtz,log}, qFit_occupancy.params  # final refinement
     ├── <id>_rfree.txt                                # R-free check
+    ├── <id>_fixes.txt, <id>_excluded_residues.txt    # input fixes, if any
+    ├── <id>.original.{pdb,mtz}                       # deposited inputs, if fixed
     └── logs/{pre_qfit,qfit,post_qfit}.log            # pipeline stage logs
 ```
 
@@ -218,4 +274,6 @@ tests/run_tests.sh
 These tests use stub versions of Phenix, qFit, `sbatch`, `squeue` and
 `apptainer`, so they run anywhere in seconds. They check the pipeline logic
 (markers, resume, failure reporting, SLURM arrays and dependencies, container
-calls), not the science.
+calls, when input fixes run and how they are recorded), not the science. The
+reflection fixes need Phenix's iotbx and were checked on real entries (4J79,
+4CZX, 4CW9, 4J82, 1F4N, 3WWF, 3QNM, 1N0Q, 1XI3, 7RUO, 3ECF, 4LG8).

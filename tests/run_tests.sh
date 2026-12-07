@@ -22,9 +22,22 @@ touch "${T}/py/qfit/__init__.py" "${T}/py/qfit/solvers.py"
 stub() { printf '#!/bin/bash\n%s\n' "$2" > "${B}/$1"; chmod +x "${B}/$1"; }
 here='id=$(basename "$PWD" | tr A-Z a-z)'
 
-stub phenix.mtz.dump 'printf "%s\n" "    label  #valid  %valid  min  max type" \
+# An .mtz containing "mtz-noflags" has R-free flags that are all 1 (no test set).
+stub phenix.mtz.dump 'lo=0; [ "$(cat "$1")" = mtz-noflags ] && lo=1
+printf "%s\n" "    label  #valid  %valid  min  max type" \
   "    FOBS     100 100.00%  1 2 F: amplitude" "    SIGFOBS  100 100.00%  1 2 Q: standard deviation" \
-  "    R-free-flags-1 100 100.00% 0 19 I: integer" "    R-free-flags 100 100.00% 0 1 I: integer"'
+  "    R-free-flags-1 100 100.00% 0 19 I: integer" "    R-free-flags 100 100.00% $lo 1 I: integer"'
+# fix_inputs.py: the model fix is plain Python and runs for real; the
+# reflection fix (iotbx) is imitated.
+stub phenix.python 'case "$2" in
+  model) exec python3 "$@" ;;
+  reflections) id=$3; src=mtz_rebuilt; [ -f $id-sf.cif ] && src=mtz_from_sf_cif
+    [ -f $id.mtz ] && [ ! -f $id.original.mtz ] && cp $id.mtz $id.original.mtz
+    printf "%s\tstub\n" $src >> ${id}_fixes.txt
+    if [ "$(cat $id.original.mtz 2>/dev/null)" = mtz-noflags ] || [ "$(cat $id-sf.cif 2>/dev/null)" = cif-noflags ]; then
+      printf "rfree_flags_generated\tstub\n" >> ${id}_fixes.txt; fi
+    echo mtz > $id.mtz ;;
+  *) exec python3 "$@" ;; esac'
 stub phenix.fetch_pdb 'echo "fetch should not be called" >&2; exit 1'
 # No updated file for 2XYZ, to test the ready_set fallback.
 stub phenix.ready_set "${here}"'; [ "$id" = 2xyz ] || cp "$1" "${1%.pdb}.updated.pdb"'
@@ -205,7 +218,7 @@ check "intermediate files left out" test ! -e "${O}/1ABC/1abc.updated.pdb"
 echo cif > "${R}/structures/1ABC/1abc-sf.cif"; bash "${REPO}/export_results.sh" -r "${R}" -o "${O}" > /dev/null 2>&1
 check "sf.cif not exported" test ! -e "${O}/1ABC/1abc-sf.cif"
 check "rejected 2XYZ not exported" test ! -e "${O}/2XYZ"
-check "summary marks 1ABC flagged, nothing missing" contains "${O}/summary.tsv" "^1ABC	flagged	0.2200	0.2450	+0.0250	$"
+check "summary marks 1ABC flagged, no fixes, nothing missing" contains "${O}/summary.tsv" "^1ABC	flagged	0.2200	0.2450	+0.0250		$"
 check "run config and versions exported" bash -c "ls '${O}'/run_info/config.sh '${O}'/run_info/versions_*.txt"
 bash "${REPO}/export_results.sh" -r "${R}" -o "${T}/export8x" -x > "${T}/out9x" 2>&1
 check "-x leaves out flagged structures" bash -c "[ ! -e '${T}/export8x/1ABC' ] && grep -q 'Exported 0 structures' '${T}/out9x'"
@@ -214,6 +227,48 @@ bash "${REPO}/export_results.sh" -r "${T}/run1" -o "${T}/export1" > "${T}/out9b"
 check "missing file reported in summary" contains "${T}/export1/summary.tsv" "^2XYZ	complete	.*	qfit.log$"
 check "... and on the terminal" contains "${T}/out9b" "2XYZ: missing qfit.log"
 check "export into the run directory refused" bash -c "! bash '${REPO}/export_results.sh' -r '${R}' -o '${R}'"
+
+echo "10. Input fixes"
+# 3UNX: UNX ion (with LINK and CONECT) next to residue 5; 4NOF: R-free flags
+# all 1; 5CIF: only an sf.cif, no .mtz.
+mkdir -p "${T}/inputs/3UNX" "${T}/inputs/4NOF" "${T}/inputs/5CIF"
+printf "%s\n" \
+"LINK         O   ALA A   5                ZN   UNX A 101     1555   1555  2.10" \
+"ATOM      1  CA  ALA A   5       1.000   1.000   1.000  1.00 20.00           C" \
+"ATOM      2  CA  GLY A  40      30.000  30.000  30.000  1.00 20.00           C" \
+"HETATM    3  UNK UNX A 101       2.000   1.000   1.000  0.50 30.00           X" \
+"CONECT    3    1" END > "${T}/inputs/3UNX/3unx.pdb"
+echo mtz > "${T}/inputs/3UNX/3unx.mtz"
+echo ATOM > "${T}/inputs/4NOF/4nof.pdb"; echo mtz-noflags > "${T}/inputs/4NOF/4nof.mtz"
+echo ATOM > "${T}/inputs/5CIF/5cif.pdb"; echo cif > "${T}/inputs/5CIF/5cif-sf.cif"
+printf '3UNX\n4NOF\n5CIF\n' > "${T}/ids10.txt"
+R="${T}/run10"; S="${R}/structures"
+STUB_PRE_BAD=4nof bash "${REPO}/run_local.sh" -r "${R}" -c "${T}/config.sh" "${T}/ids10.txt" > "${T}/out10" 2>&1
+check "all three complete" contains <(bash "${REPO}/status.sh" -r "${R}") "complete: 3"
+check "UNX atom, LINK and CONECT removed" bash -c "! grep -q UNX '${S}/3UNX/3unx.pdb' && ! grep -q -E '^(LINK|CONECT)' '${S}/3UNX/3unx.pdb'"
+check "... protein atoms kept" test "$(grep -c '^ATOM' "${S}/3UNX/3unx.pdb")" = 2
+check "... deposited model kept as .original.pdb" contains "${S}/3UNX/3unx.original.pdb" "UNX A 101"
+check "... residue within 5 A excluded, far one not" bash -c "grep -q 'A	5		ALA' '${S}/3UNX/3unx_excluded_residues.txt' && ! grep -q GLY '${S}/3UNX/3unx_excluded_residues.txt'"
+check "... fix recorded" contains "${S}/3UNX/3unx_fixes.txt" "^removed_UNX	1 UNX atoms"
+check "no test set: flags generated" contains "${S}/4NOF/4nof_fixes.txt" "^rfree_flags_generated"
+check "... pre-qFit gate not applied (R-free rose 0.025)" bash -c "grep -q 'R-free gate: not applied' '${S}/4NOF/logs/pre_qfit.log' && [ ! -e '${S}/4NOF/status/pre_qfit.rejected' ]"
+check "... deposited mtz kept as .original.mtz" contains "${S}/4NOF/4nof.original.mtz" "mtz-noflags"
+check "sf.cif only: mtz built from it, no fetch" bash -c "grep -q '^mtz_from_sf_cif' '${S}/5CIF/5cif_fixes.txt' && [ -s '${S}/5CIF/5cif.mtz' ]"
+check "structure without problems: no fixes file" test ! -e "${T}/run1/structures/1ABC/1abc_fixes.txt"
+bash "${REPO}/status.sh" -r "${R}" > "${T}/status10"
+check "status shows fixes" contains "${T}/status10" "^4NOF  *complete .*| fixes: mtz_rebuilt,rfree_flags_generated"
+check "status -l fixed" test "$(bash "${REPO}/status.sh" -r "${R}" -l fixed | tr '\n' ,)" = "3UNX,4NOF,5CIF,"
+rm "${S}"/3UNX/status/{pre,post}_qfit.done "${S}"/5CIF/status/{pre,post}_qfit.done
+bash "${REPO}/run_local.sh" -r "${R}" "${T}/ids10.txt" > "${T}/out10b" 2>&1
+check "rerun: pre_qfit ran again and fixed again" bash -c "grep -q 'FIX removed_UNX' '${S}/3UNX/logs/pre_qfit.log' && ls '${S}'/3UNX/logs/previous/pre_qfit.*.log && grep -q 'Fixing it' '${S}/5CIF/logs/pre_qfit.log'"
+check "... from the deposited inputs, each fix once" bash -c "[ \$(wc -l < '${S}/3UNX/3unx_fixes.txt') -eq 1 ] && grep -q 'UNX A 101' '${S}/3UNX/3unx.original.pdb' && [ \$(wc -l < '${S}/5CIF/5cif_fixes.txt') -eq 1 ]"
+check "... and finished" contains <(bash "${REPO}/status.sh" -r "${R}") "complete: 3"
+bash "${REPO}/export_results.sh" -r "${R}" -o "${T}/export10" > /dev/null 2>&1
+check "export: fixes column and fix files" bash -c "grep -q '^3UNX	complete	.*	removed_UNX	$' '${T}/export10/summary.tsv' && ls '${T}'/export10/3UNX/3unx_fixes.txt '${T}'/export10/3UNX/3unx_excluded_residues.txt '${T}'/export10/3UNX/3unx.original.pdb"
+sed 's|^FIX_INPUTS=.*|FIX_INPUTS=false|' "${T}/config.sh" > "${T}/config_nofix.sh"
+bash "${REPO}/run_local.sh" -r "${T}/run10b" -c "${T}/config_nofix.sh" "${T}/ids10.txt" > "${T}/out10c" 2>&1
+check "FIX_INPUTS=false: fails and names the problem" bash -c "[ -f '${T}/run10b/structures/3UNX/status/pre_qfit.failed' ] && grep -q 'UNX/UNL atoms.*FIX_INPUTS=true would fix this' '${T}/run10b/structures/3UNX/logs/pre_qfit.log'"
+check "... and changes no input" bash -c "[ ! -e '${T}/run10b/structures/3UNX/3unx.original.pdb' ] && [ ! -e '${T}/run10b/structures/4NOF/4nof_fixes.txt' ]"
 
 echo
 echo "${PASS} passed, ${FAIL} failed"

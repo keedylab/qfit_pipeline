@@ -24,6 +24,15 @@ QFIT_EXPECTED_COMMIT=""
 # (optional: <id>-sf.cif, <id>.fa), e.g. the test_data folder.
 INPUT_DIR=""
 
+# __ INPUT FIXES __
+# true: fix known problems of deposited inputs before refinement and record
+#   each fix in <id>_fixes.txt (README, "Input fixes"):
+#   - UNX/UNL atoms (unknown ion / unknown ligand) are removed;
+#   - a reflection file that cannot be used is rebuilt from <id>-sf.cif;
+#   - data without an R-free test set get one (Phenix defaults, fixed seed).
+# false: such a structure fails at pre_qfit with the problem named.
+FIX_INPUTS=true
+
 # __ PRE-QFIT REFINEMENT __
 PRE_MACRO_CYCLES=8
 # refinement.target_weights.optimize_xyz_weight / optimize_adp_weight:

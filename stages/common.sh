@@ -53,6 +53,12 @@ detect_labels() {
   done
 }
 
+# True if column LABEL of an .mtz file has a single value (e.g. R-free flags
+# that are all 1: no test set).  flags_constant MTZ LABEL
+flags_constant() {
+  phenix.mtz.dump "$1" | awk -v l="$2" '$1 == l && $4 == $5 {found = 1} END {exit !found}'
+}
+
 # Free-set percentage phenix.refine reports in a log, e.g. "4.82".
 free_percent() {
   [ -f "$1" ] || return 0
