@@ -218,7 +218,7 @@ check "intermediate files left out" test ! -e "${O}/1ABC/1abc.updated.pdb"
 echo cif > "${R}/structures/1ABC/1abc-sf.cif"; bash "${REPO}/export_results.sh" -r "${R}" -o "${O}" > /dev/null 2>&1
 check "sf.cif not exported" test ! -e "${O}/1ABC/1abc-sf.cif"
 check "rejected 2XYZ not exported" test ! -e "${O}/2XYZ"
-check "summary marks 1ABC flagged, no fixes, nothing missing" contains "${O}/summary.tsv" "^1ABC	flagged	0.2200	0.2450	+0.0250		$"
+check "summary marks 1ABC flagged, no fixes, no assessment, nothing missing" contains "${O}/summary.tsv" "^1ABC	flagged	0.2200	0.2450	+0.0250					$"
 check "run config and versions exported" bash -c "ls '${O}'/run_info/config.sh '${O}'/run_info/versions_*.txt"
 bash "${REPO}/export_results.sh" -r "${R}" -o "${T}/export8x" -x > "${T}/out9x" 2>&1
 check "-x leaves out flagged structures" bash -c "[ ! -e '${T}/export8x/1ABC' ] && grep -q 'Exported 0 structures' '${T}/out9x'"
@@ -264,11 +264,48 @@ check "rerun: pre_qfit ran again and fixed again" bash -c "grep -q 'FIX removed_
 check "... from the deposited inputs, each fix once" bash -c "[ \$(wc -l < '${S}/3UNX/3unx_fixes.txt') -eq 1 ] && grep -q 'UNX A 101' '${S}/3UNX/3unx.original.pdb' && [ \$(wc -l < '${S}/5CIF/5cif_fixes.txt') -eq 1 ]"
 check "... and finished" contains <(bash "${REPO}/status.sh" -r "${R}") "complete: 3"
 bash "${REPO}/export_results.sh" -r "${R}" -o "${T}/export10" > /dev/null 2>&1
-check "export: fixes column and fix files" bash -c "grep -q '^3UNX	complete	.*	removed_UNX	$' '${T}/export10/summary.tsv' && ls '${T}'/export10/3UNX/3unx_fixes.txt '${T}'/export10/3UNX/3unx_excluded_residues.txt '${T}'/export10/3UNX/3unx.original.pdb"
+check "export: fixes column and fix files" bash -c "grep -q '^3UNX	complete	.*	removed_UNX				$' '${T}/export10/summary.tsv' && ls '${T}'/export10/3UNX/3unx_fixes.txt '${T}'/export10/3UNX/3unx_excluded_residues.txt '${T}'/export10/3UNX/3unx.original.pdb"
 sed 's|^FIX_INPUTS=.*|FIX_INPUTS=false|' "${T}/config.sh" > "${T}/config_nofix.sh"
 bash "${REPO}/run_local.sh" -r "${T}/run10b" -c "${T}/config_nofix.sh" "${T}/ids10.txt" > "${T}/out10c" 2>&1
 check "FIX_INPUTS=false: fails and names the problem" bash -c "[ -f '${T}/run10b/structures/3UNX/status/pre_qfit.failed' ] && grep -q 'UNX/UNL atoms.*FIX_INPUTS=true would fix this' '${T}/run10b/structures/3UNX/logs/pre_qfit.log'"
 check "... and changes no input" bash -c "[ ! -e '${T}/run10b/structures/3UNX/3unx.original.pdb' ] && [ ! -e '${T}/run10b/structures/4NOF/4nof_fixes.txt' ]"
+
+echo "11. Assessment of the final models (assess_results.sh)"
+# The geometry checks are plain Python and run for real; the density checks
+# need iotbx, which python3 lacks here, so they are skipped and reported.
+R="${T}/run1"; S="${R}/structures"
+# LEU 1: B is A moved 0.2 A (duplicate). SER 2: OG moves 1.5 A, occupancies add up to 1.1. ALA 3: one conformer.
+printf "%s\n" \
+"ATOM      1  CA ALEU A   1       1.000   2.000   3.000  0.60 20.00           C" \
+"ATOM      2  CB ALEU A   1       2.000   2.000   3.000  0.60 20.00           C" \
+"ATOM      3  CA BLEU A   1       1.200   2.000   3.000  0.40 20.00           C" \
+"ATOM      4  CB BLEU A   1       2.200   2.000   3.000  0.40 20.00           C" \
+"ATOM      5  HA BLEU A   1       9.000   9.000   9.000  0.40 20.00           H" \
+"ATOM      6  CA  SER A   2       5.000   2.000   3.000  1.00 20.00           C" \
+"ATOM      7  OG ASER A   2       6.000   2.000   3.000  0.60 20.00           O" \
+"ATOM      8  OG BSER A   2       6.000   3.500   3.000  0.50 20.00           O" \
+"ATOM      9  CA  ALA A   3       9.000   2.000   3.000  1.00 20.00           C" \
+"HETATM   10  O   HOH A 101      20.000   2.000   3.000  0.50 20.00           O" END > "${S}/1ABC/1abc_qFit.pdb"
+echo HETATM > "${S}/2XYZ/2xyz_qFit.pdb"   # no protein: cannot be assessed
+bash "${REPO}/assess_results.sh" -r "${R}" -j 2 > "${T}/out11" 2>&1; rc=$?
+q="${S}/1ABC/1abc_assessment"
+check "LEU 1 duplicate (A=B): one distinct conformer, not a problem" bash -c "grep -q '^A	1	LEU	2	1	A:0.60,B:0.40	1.00	0.20	A=B			$' '${q}.tsv'"
+check "SER 2 occupancy sum, not duplicate" bash -c "grep -q '^A	2	SER	2	2	A:0.60,B:0.50	1.10	1.50				occupancy_sum$' '${q}.tsv'"
+check "single-conformer residue and water not listed" test "$(wc -l < "${q}.tsv")" -eq 3
+check "summary counts" bash -c "grep -qx 'residues=3' '${q}.txt' && grep -qx 'multiconf_residues=2' '${q}.txt' && grep -qx 'distinct_multiconf_residues=1' '${q}.txt' && grep -qx 'duplicate_residues=1' '${q}.txt' && grep -qx 'flagged_residues=1' '${q}.txt' && grep -qx 'high_multiconf=no' '${q}.txt'"
+check "density checks skipped and reported without iotbx" bash -c "grep -q '^density_checked=iotbx not available' '${q}.txt' && grep -q '1ABC: density not checked' '${T}/out11'"
+check "unassessable structure: FAILED, exit 1, others still assessed" bash -c "[ ${rc} -eq 1 ] && grep -q '2XYZ: FAILED: ERROR: no protein residues' '${T}/out11' && [ ! -e '${S}/2XYZ/2xyz_assessment.txt' ]"
+check "run table" bash -c "[ \$(wc -l < '${R}/assessment.tsv') -eq 2 ] && grep -q '^1ABC	2	0.667	1	0.333	' '${R}/assessment.tsv'"
+check "status shows qa" contains <(bash "${REPO}/status.sh" -r "${R}") "^1ABC  *complete .*| qa: alt confs 2 (1 distinct), 1 flagged$"
+bash "${REPO}/assess_results.sh" -r "${R}" > "${T}/out11b" 2>&1
+check "rerun skips assessed structures" contains "${T}/out11b" "Assessing 1 structures"
+bash "${REPO}/assess_results.sh" -r "${R}" -f > "${T}/out11c" 2>&1
+check "-f assesses again" contains "${T}/out11c" "Assessing 2 structures"
+bash "${REPO}/export_results.sh" -r "${R}" -o "${T}/export11" > /dev/null 2>&1
+check "export: assessment columns and files" bash -c "grep -q '^1ABC	complete	.*	2	1	1	$' '${T}/export11/summary.tsv' && ls '${T}'/export11/1ABC/1abc_assessment.tsv '${T}'/export11/1ABC/logs/assess.log"
+rm "${S}/1ABC/status/post_qfit.done"
+bash "${REPO}/run_local.sh" -r "${R}" "${T}/ids.txt" > /dev/null 2>&1
+check "post_qfit rerun removes the old assessment" bash -c "[ -f '${S}/1ABC/status/post_qfit.done' ] && [ ! -e '${q}.txt' ]"
 
 echo
 echo "${PASS} passed, ${FAIL} failed"

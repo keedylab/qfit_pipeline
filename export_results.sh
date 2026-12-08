@@ -45,7 +45,7 @@ for v in "${RUN_DIR}"/run_info/submissions/*/versions.txt; do
 done
 
 summary="${OUT_DIR}/summary.tsv"
-printf 'id\tstate\tpre_rfree\tfinal_rfree\tchange\tfixes\tmissing_files\n' > "${summary}"
+printf 'id\tstate\tpre_rfree\tfinal_rfree\tchange\tfixes\talt_conf_residues\tdistinct_alt_conf_residues\tflagged_residues\tmissing_files\n' > "${summary}"
 n_done=0; n_flag=0; n_skip=0; n_missing=0
 
 while IFS= read -r ID; do
@@ -73,8 +73,10 @@ while IFS= read -r ID; do
   # are then the fixed inputs). Not <id>-sf.cif: the deposited reflection
   # file, converted to <id>.mtz, which every refinement used; it can be
   # downloaded again from the PDB.
+  # The assessment (assess_results.sh), if it was run.
   optional=("${id}.fa" "${id}_fixes.txt" "${id}_excluded_residues.txt"
-            "${id}.original.pdb" "${id}.original.mtz")
+            "${id}.original.pdb" "${id}.original.mtz"
+            "${id}_assessment.tsv" "${id}_assessment.txt")
 
   out="${OUT_DIR}/${ID}"
   mkdir -p "${out}/logs"
@@ -90,7 +92,7 @@ while IFS= read -r ID; do
     [ -f "${f}" ] && cp -p "${f}" "${out}/"
   done
   # The pipeline's stage logs (commands, checks, R-free gate).
-  for s in ${STAGES}; do
+  for s in ${STAGES} assess; do
     [ -f "${d}/logs/${s}.log" ] && cp -p "${d}/logs/${s}.log" "${out}/logs/"
   done
 
@@ -100,9 +102,13 @@ while IFS= read -r ID; do
   fi
   fixes=""
   [ -f "${d}/${id}_fixes.txt" ] && fixes=$(cut -f1 "${d}/${id}_fixes.txt" | paste -sd, -)
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${ID}" "${state}" \
+  qa="${d}/${id}_assessment.txt"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${ID}" "${state}" \
     "$(marker_value "${rf}" pre_rfree)" "$(marker_value "${rf}" final_rfree)" \
-    "$(marker_value "${rf}" change)" "${fixes}" "$(IFS=,; echo "${missing[*]:-}")" >> "${summary}"
+    "$(marker_value "${rf}" change)" "${fixes}" \
+    "$(marker_value "${qa}" multiconf_residues)" "$(marker_value "${qa}" distinct_multiconf_residues)" \
+    "$(marker_value "${qa}" flagged_residues)" \
+    "$(IFS=,; echo "${missing[*]:-}")" >> "${summary}"
   n_done=$((n_done + 1))
   [ "${state}" = flagged ] && n_flag=$((n_flag + 1))
 done < "${ids}"

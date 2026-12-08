@@ -22,6 +22,9 @@ Usage: $0 -r RUN_DIR [-l STATE]
 
   Structures whose inputs were fixed end with "| fixes: ..." (<id>_fixes.txt).
   -l fixed lists them, whatever their state.
+  Structures checked by assess_results.sh end with "| qa: ...": residues with
+  alternate conformers (with distinct ones, duplicates counted once) and how
+  many have a density or occupancy problem (<id>_assessment.tsv).
 EOF
   exit 1
 }
@@ -41,7 +44,7 @@ ids="${RUN_DIR}/run_info/ids.txt"
 # One line per structure: ID, overall state, stage, detail. (A function, not
 # inline in $(...): bash 3.2 cannot parse `case` inside command substitution.)
 build_rows() {
-  local id d overall where detail s st rf fx
+  local id d overall where detail s st rf fx qa
   while IFS= read -r id; do
     d="${RUN_DIR}/structures/${id}"
     overall=complete; where="-"; detail=""
@@ -70,6 +73,11 @@ build_rows() {
     done
     fx=$(ls "${d}"/*_fixes.txt 2>/dev/null | head -n 1)
     [ -n "${fx}" ] && detail="${detail:+${detail} }| fixes: $(cut -f1 "${fx}" | paste -sd, -)"
+    qa=$(ls "${d}"/*_assessment.txt 2>/dev/null | head -n 1)
+    if [ -n "${qa}" ]; then
+      detail="${detail:+${detail} }| qa: alt confs $(marker_value "${qa}" multiconf_residues) ($(marker_value "${qa}" distinct_multiconf_residues) distinct), $(marker_value "${qa}" flagged_residues) flagged"
+      [ "$(marker_value "${qa}" high_multiconf)" = yes ] && detail="${detail}, over half the residues"
+    fi
     printf '%s\t%s\t%s\t%s\n' "${id}" "${overall}" "${where}" "${detail}"
   done < "${ids}"
 }
