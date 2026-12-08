@@ -17,7 +17,9 @@ source "$(dirname "$0")/common.sh"
 id=$(echo "${ID}" | tr '[:upper:]' '[:lower:]')
 
 require_files "${id}.mtz" multiconformer_model2.pdb
-rm -f "${id}_qFit.pdb" "${id}_qFit.mtz" "${id}_qFit.log" "${id}_rfree.txt"
+# (and the assessment of the previous final model, if any)
+rm -f "${id}_qFit.pdb" "${id}_qFit.mtz" "${id}_qFit.log" "${id}_rfree.txt" \
+      "${id}_assessment.tsv" "${id}_assessment.txt"
 
 # qfit_final_refine_xray.sh does not stop at failed steps, so its exit code
 # alone is not enough: the output checks below catch what it misses.

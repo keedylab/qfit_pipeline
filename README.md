@@ -18,6 +18,8 @@ refinement.
 
 A stage fails when a tool fails or an expected output is missing, and `post_qfit` fails if the final refinement used a different free set than the pre-qFit refinement.
 
+After a run, [`assess_results.sh`](#assess-the-models) checks the alternate conformers of the final models (density support, duplicates, occupancies). It only reports.
+
 ### R-free checks
 
 Both checks use the criterion of the RINFAIRE study: a structure whose R-free rose by 0.025 or more (2.5 percentage points, absolute) after refinement is removed. Both compare R-free values on the same free set.
@@ -156,6 +158,7 @@ ID         STATE        STAGE      DETAIL
 2XYZ       failed       qfit       exit code 3; ERROR: ... | .../structures/2XYZ/logs/qfit.log
 5JKL       rejected     pre_qfit   pre-qFit refinement raised R-free from 0.2100 to 0.2450 (limit +0.025); ... | ...
 1N0Q       complete     -          R-free 0.1916 -> 0.1879 (-0.0037, limit +0.025) | fixes: mtz_from_sf_cif,rfree_flags_generated
+7UR7       complete     -          R-free 0.2211 -> 0.2449 (+0.0238, limit +0.025) | qa: alt confs 48 (46 distinct), 10 flagged, over half the residues
 3DEF       running      post_qfit  since 2026-11-18 09:12:40 (job 4411_3)
 4GHI       interrupted  qfit       job 4410_4 ended without a status (killed, timed out or out of memory?) | ...
 ```
@@ -190,7 +193,7 @@ Each structure's files are in `<run_dir>/structures/<ID>/`:
 | `<id>_excluded_residues.txt` | residues near removed UNX/UNL atoms, to leave out of the analysis |
 | `<id>.original.pdb`, `<id>.original.mtz` | deposited inputs, if a fix changed them |
 
-qFit's segment step can give two altloc labels identical coordinates in a residue, so that each conformer path stays continuous through a segment (merging them would break the peptide links between conformers). These copies are kept; refinement moves them slightly apart (typically 0.1–0.3 Å). When counting alternate conformations, count conformers as distinct only above a heavy-atom RMSD threshold (e.g. 0.5 Å).
+qFit's segment step can give two altloc labels identical coordinates in a residue, so that each conformer path stays continuous through a segment (merging them would break the peptide links between conformers). These copies are kept; refinement moves them slightly apart (typically 0.1–0.3 Å). When counting alternate conformations, count them once: `assess_results.sh` does (`n_distinct`, `distinct_multiconf_residues`).
 
 Per-structure numbers worth checking are in the logs:
 
@@ -200,6 +203,51 @@ cat */*_rfree.txt                            # R-free check: values and verdict
 grep -H "R-free gate:" */logs/pre_qfit.log   # pre-qFit gate
 grep -H "free set:" */logs/post_qfit.log     # free-set % in both refinements
 cat */*_fixes.txt                            # input fixes
+```
+
+## Assess the models
+
+```bash
+./assess_results.sh -r /data/$USER/qfit_runs/batch1 -j 8
+```
+
+Checks every finished structure's final model, in the run's container (about
+10–30 s and one core per structure; `-j` runs several at once). Structures
+already assessed are skipped unless their final model changed; `-f` assesses
+all again. It never changes a model.
+
+Only protein residues with two or more conformers are checked. Density is
+measured on the composite omit map (computed before qFit, so it is not biased
+towards qFit's conformers) and the final mFo-DFc map, at each conformer's
+*distinct atoms*: those more than 0.5 Å from the same atom in every other
+conformer.
+
+| Result | Meaning | Problem? |
+|---|---|---|
+| duplicate | two conformers where no atom moves more than 0.5 Å; counted once in `n_distinct` | no: qFit makes them on purpose (see [Results](#results)) |
+| `weak_density` | a conformer's mean omit density at its distinct atoms is below 0.5σ | yes: the conformer is not supported by the data |
+| `no_density` | every conformer of the residue is weak | the residue itself is disordered, not a qFit choice |
+| `negative_difference` | final mFo-DFc below −3σ at a distinct atom | yes: too much model where the conformer is |
+| `occupancy_sum` | the conformer occupancies do not add up to 1 (±0.05) | yes: occupancy constraints were lost |
+| high_multiconf | more than half of the residues have distinct alternate conformers | inspect the whole model |
+
+Outputs:
+
+| File | What it is |
+|---|---|
+| `<id>_assessment.tsv` | one row per multi-conformer residue: conformers, `n_distinct`, occupancies, duplicates, omit density and lowest mFo-DFc per conformer, issues |
+| `<id>_assessment.txt` | summary counts (read by `status.sh` and `export_results.sh`) |
+| `<run_dir>/assessment.tsv` | one row per structure |
+| `logs/assess.log` | output of the check |
+
+A residue listed with an issue is a candidate to inspect in Coot, not a
+verdict. The thresholds are at the top of `stages/assess_model.py` and are
+written into each `<id>_assessment.txt`.
+
+```bash
+cd <run_dir>/structures
+awk -F'\t' '$12 != ""' 7UR7/7ur7_assessment.tsv   # flagged residues of one structure
+sort -t$'\t' -k5,5gr ../assessment.tsv | head      # structures with most distinct alt confs
 ```
 
 ## Export a clean dataset
@@ -217,7 +265,8 @@ given. Run it again at any time; files are overwritten with the current ones.
 
 ```
 <out_dir>/
-├── summary.tsv          # id, state (complete|flagged), pre-qFit and final R-free, change, fixes, missing files
+├── summary.tsv          # id, state (complete|flagged), pre-qFit and final R-free, change, fixes,
+│                        #   alt-conf residues (all, distinct) and flagged residues if assessed, missing files
 ├── run_info/            # config.sh, ids.txt, versions_<launch>.txt
 └── <ID>/
     ├── <id>.pdb, <id>.mtz, <id>.fa                   # inputs (.fa if present)
@@ -229,7 +278,8 @@ given. Run it again at any time; files are overwritten with the current ones.
     ├── <id>_rfree.txt                                # R-free check
     ├── <id>_fixes.txt, <id>_excluded_residues.txt    # input fixes, if any
     ├── <id>.original.{pdb,mtz}                       # deposited inputs, if fixed
-    └── logs/{pre_qfit,qfit,post_qfit}.log            # pipeline stage logs
+    ├── <id>_assessment.{tsv,txt}                     # model assessment, if run
+    └── logs/{pre_qfit,qfit,post_qfit,assess}.log     # pipeline stage logs
 ```
 
 A file that should exist but does not is listed on the terminal and in
@@ -274,6 +324,9 @@ tests/run_tests.sh
 These tests use stub versions of Phenix, qFit, `sbatch`, `squeue` and
 `apptainer`, so they run anywhere in seconds. They check the pipeline logic
 (markers, resume, failure reporting, SLURM arrays and dependencies, container
-calls, when input fixes run and how they are recorded), not the science. The
+calls, when input fixes run and how they are recorded, the assessment's
+geometry checks and outputs), not the science. The
 reflection fixes need Phenix's iotbx and were checked on real entries (4J79,
-4CZX, 4CW9, 4J82, 1F4N, 3WWF, 3QNM, 1N0Q, 1XI3, 7RUO, 3ECF, 4LG8).
+4CZX, 4CW9, 4J82, 1F4N, 3WWF, 3QNM, 1N0Q, 1XI3, 7RUO, 3ECF, 4LG8). The
+assessment's density checks need iotbx too and were checked on 19 structures
+run with two qFit versions.
