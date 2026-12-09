@@ -18,7 +18,7 @@ refinement.
 
 A stage fails when a tool fails or an expected output is missing, and `post_qfit` fails if the final refinement used a different free set than the pre-qFit refinement.
 
-After a run, [`assess_results.sh`](#assess-the-models) checks the alternate conformers of the final models (density support, duplicates, occupancies). It only reports.
+After a run, [`assess_results.sh`](#assess-the-models) checks the final models residue by residue and lists the residues and structures that need attention, each with its reason (e.g. side chains qFit moved out of density). It only reports.
 
 ### R-free checks
 
@@ -158,7 +158,7 @@ ID         STATE        STAGE      DETAIL
 2XYZ       failed       qfit       exit code 3; ERROR: ... | .../structures/2XYZ/logs/qfit.log
 5JKL       rejected     pre_qfit   pre-qFit refinement raised R-free from 0.2100 to 0.2450 (limit +0.025); ... | ...
 1N0Q       complete     -          R-free 0.1916 -> 0.1879 (-0.0037, limit +0.025) | fixes: mtz_from_sf_cif,rfree_flags_generated
-7UR7       complete     -          R-free 0.2211 -> 0.2449 (+0.0238, limit +0.025) | qa: alt confs 48 (46 distinct), 10 flagged, over half the residues
+8TN1       complete     -          R-free 0.2434 -> 0.2419 (-0.0015, limit +0.025) | qa: 17 residues flagged
 3DEF       running      post_qfit  since 2026-11-18 09:12:40 (job 4411_3)
 4GHI       interrupted  qfit       job 4410_4 ended without a status (killed, timed out or out of memory?) | ...
 ```
@@ -193,7 +193,7 @@ Each structure's files are in `<run_dir>/structures/<ID>/`:
 | `<id>_excluded_residues.txt` | residues near removed UNX/UNL atoms, to leave out of the analysis |
 | `<id>.original.pdb`, `<id>.original.mtz` | deposited inputs, if a fix changed them |
 
-qFit's segment step can give two altloc labels identical coordinates in a residue, so that each conformer path stays continuous through a segment (merging them would break the peptide links between conformers). These copies are kept; refinement moves them slightly apart (typically 0.1–0.3 Å). When counting alternate conformations, count them once: `assess_results.sh` does (`n_distinct`, `distinct_multiconf_residues`).
+qFit's segment step can give two altloc labels identical coordinates in a residue, so that each conformer path stays continuous through a segment (merging them would break the peptide links between conformers). These copies are kept; refinement moves them slightly apart (typically 0.1–0.3 Å). When counting alternate conformations, count them once: `assess_results.sh` does (`n_distinct`, `distinct_multiconf_residues`; conformers within 0.5 Å heavy-atom RMSD are one).
 
 Per-structure numbers worth checking are in the logs:
 
@@ -211,44 +211,66 @@ cat */*_fixes.txt                            # input fixes
 ./assess_results.sh -r /data/$USER/qfit_runs/batch1 -j 8
 ```
 
-Checks every finished structure's final model, in the run's container (about
-10–30 s and one core per structure; `-j` runs several at once). Structures
-already assessed are skipped unless their final model changed; `-f` assesses
-all again. It never changes a model.
+Checks every finished structure's final model against its input (the
+pre-qFit model) and the data, in the run's container. Each structure takes
+5–30 s and one core; `-j` runs several at once. Structures already assessed are skipped
+unless their final model changed; `-f` assesses all again. It never changes a
+model.
 
-Only protein residues with two or more conformers are checked. Density is
-measured on the composite omit map (computed before qFit, so it is not biased
-towards qFit's conformers) and the final mFo-DFc map, at each conformer's
-*distinct atoms*: those more than 0.5 Å from the same atom in every other
-conformer.
+It ends with what needs attention and why:
 
-| Result | Meaning | Problem? |
+```
+Residues that need attention: 57 in 15 structures (each with its reason): <run_dir>/assessment_flagged.tsv
+  worse_than_input     57
+Structures that need attention:
+  7UR7: 62% of residues have distinct alt confs
+```
+
+```
+$ head -3 <run_dir>/assessment_flagged.tsv
+id    chain  residue  resname  issues            reason
+8TN1  A      40       GLU      worse_than_input  qFit moved the side chain 4.5 A out of density: CC with the omit map 0.58 before qFit, 0.28 after
+8TN1  A      41       GLU      worse_than_input  qFit moved the side chain 2.4 A out of density: CC with the omit map 0.89 before qFit, 0.46 after
+```
+
+**How a side chain is judged.** Its fit is the real-space correlation (CC) of
+its atoms beyond CB with the composite omit map, computed as
+`phenix.real_space_correlation` does. The omit map is computed before qFit,
+so it is not biased towards qFit's conformers, and the same map judges the
+pre-qFit and the final model. A residue with alternate conformers is judged by
+its worst conformer.
+
+| Result | Meaning | Needs attention? |
 |---|---|---|
-| duplicate | two conformers where no atom moves more than 0.5 Å; counted once in `n_distinct` | no: qFit makes them on purpose (see [Results](#results)) |
-| `weak_density` | a conformer's mean omit density at its distinct atoms is below 0.5σ | yes: the conformer is not supported by the data |
-| `no_density` | every conformer of the residue is weak | the residue itself is disordered, not a qFit choice |
-| `negative_difference` | final mFo-DFc below −3σ at a distinct atom | yes: too much model where the conformer is |
-| `occupancy_sum` | the conformer occupancies do not add up to 1 (±0.05) | yes: occupancy constraints were lost |
-| high_multiconf | more than half of the residues have distinct alternate conformers | inspect the whole model |
+| `worse_than_input` | the side chain fitted before qFit (CC ≥ 0.5), does not after (CC < 0.5), and qFit moved it: an atom is more than 1 Å from where it was | **yes**: qFit placed it out of density. Most are single conformers, which the low-occupancy cull cannot remove |
+| `occupancy_sum` | the conformer occupancies do not add up to 1 (±0.05) | **yes**: occupancy constraints were lost |
+| *structure:* > 5% of side chains `worse_than_input` | | **yes**: inspect the whole model (per-structure median 0.6–1.9% in three test runs) |
+| *structure:* > 50% of residues with distinct alt confs | | **yes**: inspect the whole model |
+| `weak_before_qfit` (note) | the side chain did not fit before qFit either (CC < 0.5) | no: disorder in the data, not a qFit error |
+| `worse_in_place` (note) | CC fell below 0.5 although qFit did not move the side chain | no: the change comes from elsewhere (neighbours, B-factors) |
+| `weak_alt_density`, `negative_difference` (notes) | an alternate conformer has < 0.5σ omit density, or mFo-DFc < −3σ, at the atoms where it differs from the other conformers | look if you like: weaker evidence than `worse_than_input` |
+| `duplicates A=B` (note) | two conformers within 0.5 Å heavy-atom RMSD; counted once in `n_distinct` | no: qFit makes them on purpose (see [Results](#results)) |
+
+A flagged residue is a candidate to inspect in Coot, not a verdict. The
+thresholds are at the top of `stages/assess_model.py` and are written into
+each `<id>_assessment.txt`. They were checked against residues confirmed in
+Coot and against per-conformer `phenix.real_space_correlation` on three runs
+(313 structures): the CC matches Phenix's to 0.005, and every
+`worse_than_input` residue also meets "CC ≥ 0.5 before qFit, < 0.5 after"
+by Phenix's CC.
 
 Outputs:
 
 | File | What it is |
 |---|---|
-| `<id>_assessment.tsv` | one row per multi-conformer residue: conformers, `n_distinct`, occupancies, duplicates, omit density and lowest mFo-DFc per conformer, issues |
-| `<id>_assessment.txt` | summary counts (read by `status.sh` and `export_results.sh`) |
-| `<run_dir>/assessment.tsv` | one row per structure |
+| `<run_dir>/assessment_flagged.tsv` | every residue that needs attention, with the reason |
+| `<run_dir>/assessment.tsv` | one row per structure: `attention` (structure-level reasons), counts, `frac_worse_than_input`, distinct alt confs, resolution, R-free check |
+| `<id>_assessment.tsv` | one row per protein residue: issues, reason, notes, `n_conf`, `n_distinct`, `pre_cc`, `final_cc`, `shift`, occupancies, per-conformer omit density and mFo-DFc |
+| `<id>_assessment.txt` | summary (read by `status.sh` and `export_results.sh`) |
 | `logs/assess.log` | output of the check |
 
-A residue listed with an issue is a candidate to inspect in Coot, not a
-verdict. The thresholds are at the top of `stages/assess_model.py` and are
-written into each `<id>_assessment.txt`.
-
-```bash
-cd <run_dir>/structures
-awk -F'\t' '$12 != ""' 7UR7/7ur7_assessment.tsv   # flagged residues of one structure
-sort -t$'\t' -k5,5gr ../assessment.tsv | head      # structures with most distinct alt confs
-```
+To leave flagged residues out of an analysis, use `<id>_assessment.tsv`:
+the `issues` column is empty for residues without problems.
 
 ## Export a clean dataset
 
@@ -266,7 +288,7 @@ given. Run it again at any time; files are overwritten with the current ones.
 ```
 <out_dir>/
 ├── summary.tsv          # id, state (complete|flagged), pre-qFit and final R-free, change, fixes,
-│                        #   alt-conf residues (all, distinct) and flagged residues if assessed, missing files
+│                        #   flagged residues, worse_than_input, distinct alt confs, attention (if assessed), missing files
 ├── run_info/            # config.sh, ids.txt, versions_<launch>.txt
 └── <ID>/
     ├── <id>.pdb, <id>.mtz, <id>.fa                   # inputs (.fa if present)
@@ -325,8 +347,9 @@ These tests use stub versions of Phenix, qFit, `sbatch`, `squeue` and
 `apptainer`, so they run anywhere in seconds. They check the pipeline logic
 (markers, resume, failure reporting, SLURM arrays and dependencies, container
 calls, when input fixes run and how they are recorded, the assessment's
-geometry checks and outputs), not the science. The
+geometry checks, outputs and decisions on fake maps), not the science. The
 reflection fixes need Phenix's iotbx and were checked on real entries (4J79,
 4CZX, 4CW9, 4J82, 1F4N, 3WWF, 3QNM, 1N0Q, 1XI3, 7RUO, 3ECF, 4LG8). The
-assessment's density checks need iotbx too and were checked on 19 structures
-run with two qFit versions.
+assessment's density checks need iotbx too and were checked on three runs
+(313 structures, two qFit versions) against `phenix.real_space_correlation`
+and residues confirmed in Coot.

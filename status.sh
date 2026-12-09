@@ -22,9 +22,9 @@ Usage: $0 -r RUN_DIR [-l STATE]
 
   Structures whose inputs were fixed end with "| fixes: ..." (<id>_fixes.txt).
   -l fixed lists them, whatever their state.
-  Structures checked by assess_results.sh end with "| qa: ...": residues with
-  alternate conformers (with distinct ones, duplicates counted once) and how
-  many have a density or occupancy problem (<id>_assessment.tsv).
+  Structures checked by assess_results.sh end with "| qa: ...": residues that
+  need attention (listed with reasons in RUN_DIR/assessment_flagged.tsv) and
+  structure-level reasons, if any.
 EOF
   exit 1
 }
@@ -75,8 +75,8 @@ build_rows() {
     [ -n "${fx}" ] && detail="${detail:+${detail} }| fixes: $(cut -f1 "${fx}" | paste -sd, -)"
     qa=$(ls "${d}"/*_assessment.txt 2>/dev/null | head -n 1)
     if [ -n "${qa}" ]; then
-      detail="${detail:+${detail} }| qa: alt confs $(marker_value "${qa}" multiconf_residues) ($(marker_value "${qa}" distinct_multiconf_residues) distinct), $(marker_value "${qa}" flagged_residues) flagged"
-      [ "$(marker_value "${qa}" high_multiconf)" = yes ] && detail="${detail}, over half the residues"
+      detail="${detail:+${detail} }| qa: $(marker_value "${qa}" flagged_residues) residues flagged"
+      [ -n "$(marker_value "${qa}" attention)" ] && detail="${detail}; $(marker_value "${qa}" attention)"
     fi
     printf '%s\t%s\t%s\t%s\n' "${id}" "${overall}" "${where}" "${detail}"
   done < "${ids}"

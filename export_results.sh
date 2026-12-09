@@ -45,7 +45,7 @@ for v in "${RUN_DIR}"/run_info/submissions/*/versions.txt; do
 done
 
 summary="${OUT_DIR}/summary.tsv"
-printf 'id\tstate\tpre_rfree\tfinal_rfree\tchange\tfixes\talt_conf_residues\tdistinct_alt_conf_residues\tflagged_residues\tmissing_files\n' > "${summary}"
+printf 'id\tstate\tpre_rfree\tfinal_rfree\tchange\tfixes\tflagged_residues\tworse_than_input\tdistinct_alt_conf_residues\tattention\tmissing_files\n' > "${summary}"
 n_done=0; n_flag=0; n_skip=0; n_missing=0
 
 while IFS= read -r ID; do
@@ -103,11 +103,11 @@ while IFS= read -r ID; do
   fixes=""
   [ -f "${d}/${id}_fixes.txt" ] && fixes=$(cut -f1 "${d}/${id}_fixes.txt" | paste -sd, -)
   qa="${d}/${id}_assessment.txt"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${ID}" "${state}" \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${ID}" "${state}" \
     "$(marker_value "${rf}" pre_rfree)" "$(marker_value "${rf}" final_rfree)" \
     "$(marker_value "${rf}" change)" "${fixes}" \
-    "$(marker_value "${qa}" multiconf_residues)" "$(marker_value "${qa}" distinct_multiconf_residues)" \
-    "$(marker_value "${qa}" flagged_residues)" \
+    "$(marker_value "${qa}" flagged_residues)" "$(marker_value "${qa}" worse_than_input)" \
+    "$(marker_value "${qa}" distinct_multiconf_residues)" "$(marker_value "${qa}" attention)" \
     "$(IFS=,; echo "${missing[*]:-}")" >> "${summary}"
   n_done=$((n_done + 1))
   [ "${state}" = flagged ] && n_flag=$((n_flag + 1))

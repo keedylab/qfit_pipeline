@@ -218,7 +218,7 @@ check "intermediate files left out" test ! -e "${O}/1ABC/1abc.updated.pdb"
 echo cif > "${R}/structures/1ABC/1abc-sf.cif"; bash "${REPO}/export_results.sh" -r "${R}" -o "${O}" > /dev/null 2>&1
 check "sf.cif not exported" test ! -e "${O}/1ABC/1abc-sf.cif"
 check "rejected 2XYZ not exported" test ! -e "${O}/2XYZ"
-check "summary marks 1ABC flagged, no fixes, no assessment, nothing missing" contains "${O}/summary.tsv" "^1ABC	flagged	0.2200	0.2450	+0.0250					$"
+check "summary marks 1ABC flagged, no fixes, no assessment, nothing missing" contains "${O}/summary.tsv" "^1ABC	flagged	0.2200	0.2450	+0.0250						$"
 check "run config and versions exported" bash -c "ls '${O}'/run_info/config.sh '${O}'/run_info/versions_*.txt"
 bash "${REPO}/export_results.sh" -r "${R}" -o "${T}/export8x" -x > "${T}/out9x" 2>&1
 check "-x leaves out flagged structures" bash -c "[ ! -e '${T}/export8x/1ABC' ] && grep -q 'Exported 0 structures' '${T}/out9x'"
@@ -264,7 +264,7 @@ check "rerun: pre_qfit ran again and fixed again" bash -c "grep -q 'FIX removed_
 check "... from the deposited inputs, each fix once" bash -c "[ \$(wc -l < '${S}/3UNX/3unx_fixes.txt') -eq 1 ] && grep -q 'UNX A 101' '${S}/3UNX/3unx.original.pdb' && [ \$(wc -l < '${S}/5CIF/5cif_fixes.txt') -eq 1 ]"
 check "... and finished" contains <(bash "${REPO}/status.sh" -r "${R}") "complete: 3"
 bash "${REPO}/export_results.sh" -r "${R}" -o "${T}/export10" > /dev/null 2>&1
-check "export: fixes column and fix files" bash -c "grep -q '^3UNX	complete	.*	removed_UNX				$' '${T}/export10/summary.tsv' && ls '${T}'/export10/3UNX/3unx_fixes.txt '${T}'/export10/3UNX/3unx_excluded_residues.txt '${T}'/export10/3UNX/3unx.original.pdb"
+check "export: fixes column and fix files" bash -c "grep -q '^3UNX	complete	.*	removed_UNX					$' '${T}/export10/summary.tsv' && ls '${T}'/export10/3UNX/3unx_fixes.txt '${T}'/export10/3UNX/3unx_excluded_residues.txt '${T}'/export10/3UNX/3unx.original.pdb"
 sed 's|^FIX_INPUTS=.*|FIX_INPUTS=false|' "${T}/config.sh" > "${T}/config_nofix.sh"
 bash "${REPO}/run_local.sh" -r "${T}/run10b" -c "${T}/config_nofix.sh" "${T}/ids10.txt" > "${T}/out10c" 2>&1
 check "FIX_INPUTS=false: fails and names the problem" bash -c "[ -f '${T}/run10b/structures/3UNX/status/pre_qfit.failed' ] && grep -q 'UNX/UNL atoms.*FIX_INPUTS=true would fix this' '${T}/run10b/structures/3UNX/logs/pre_qfit.log'"
@@ -272,7 +272,8 @@ check "... and changes no input" bash -c "[ ! -e '${T}/run10b/structures/3UNX/3u
 
 echo "11. Assessment of the final models (assess_results.sh)"
 # The geometry checks are plain Python and run for real; the density checks
-# need iotbx, which python3 lacks here, so they are skipped and reported.
+# need iotbx, which python3 lacks here, so they are skipped and reported
+# (their decisions are tested in section 12).
 R="${T}/run1"; S="${R}/structures"
 # LEU 1: B is A moved 0.2 A (duplicate). SER 2: OG moves 1.5 A, occupancies add up to 1.1. ALA 3: one conformer.
 printf "%s\n" \
@@ -286,26 +287,72 @@ printf "%s\n" \
 "ATOM      8  OG BSER A   2       6.000   3.500   3.000  0.50 20.00           O" \
 "ATOM      9  CA  ALA A   3       9.000   2.000   3.000  1.00 20.00           C" \
 "HETATM   10  O   HOH A 101      20.000   2.000   3.000  0.50 20.00           O" END > "${S}/1ABC/1abc_qFit.pdb"
+cp "${S}/1ABC/1abc_qFit.pdb" "${S}/1ABC/1abc.updated_refine_001.pdb"   # pre-qFit model
 echo HETATM > "${S}/2XYZ/2xyz_qFit.pdb"   # no protein: cannot be assessed
 bash "${REPO}/assess_results.sh" -r "${R}" -j 2 > "${T}/out11" 2>&1; rc=$?
 q="${S}/1ABC/1abc_assessment"
-check "LEU 1 duplicate (A=B): one distinct conformer, not a problem" bash -c "grep -q '^A	1	LEU	2	1	A:0.60,B:0.40	1.00	0.20	A=B			$' '${q}.tsv'"
-check "SER 2 occupancy sum, not duplicate" bash -c "grep -q '^A	2	SER	2	2	A:0.60,B:0.50	1.10	1.50				occupancy_sum$' '${q}.tsv'"
-check "single-conformer residue and water not listed" test "$(wc -l < "${q}.tsv")" -eq 3
-check "summary counts" bash -c "grep -qx 'residues=3' '${q}.txt' && grep -qx 'multiconf_residues=2' '${q}.txt' && grep -qx 'distinct_multiconf_residues=1' '${q}.txt' && grep -qx 'duplicate_residues=1' '${q}.txt' && grep -qx 'flagged_residues=1' '${q}.txt' && grep -qx 'high_multiconf=no' '${q}.txt'"
+check "LEU 1 duplicate (A=B): one distinct conformer, a note, not a problem" bash -c "grep -q '^A	1	LEU			duplicates A=B	2	1				A:0.60,B:0.40	1.00	0.20		$' '${q}.tsv'"
+check "SER 2 occupancy sum, with its reason" bash -c "grep -q '^A	2	SER	occupancy_sum	conformer occupancies add up to 1.10		2	2				A:0.60,B:0.50	1.10	1.06		$' '${q}.tsv'"
+check "every protein residue listed, water not" bash -c "[ \$(wc -l < '${q}.tsv') -eq 4 ] && grep -q '^A	3	ALA		' '${q}.tsv'"
+check "summary counts" bash -c "grep -qx 'residues=3' '${q}.txt' && grep -qx 'multiconf_residues=2' '${q}.txt' && grep -qx 'distinct_multiconf_residues=1' '${q}.txt' && grep -qx 'duplicate_residues=1' '${q}.txt' && grep -qx 'flagged_residues=1' '${q}.txt' && grep -qx 'attention=' '${q}.txt'"
 check "density checks skipped and reported without iotbx" bash -c "grep -q '^density_checked=iotbx not available' '${q}.txt' && grep -q '1ABC: density not checked' '${T}/out11'"
+check "pre-qFit model compared" bash -c "grep -qx 'compared_with_input=yes' '${q}.txt'"
 check "unassessable structure: FAILED, exit 1, others still assessed" bash -c "[ ${rc} -eq 1 ] && grep -q '2XYZ: FAILED: ERROR: no protein residues' '${T}/out11' && [ ! -e '${S}/2XYZ/2xyz_assessment.txt' ]"
-check "run table" bash -c "[ \$(wc -l < '${R}/assessment.tsv') -eq 2 ] && grep -q '^1ABC	2	0.667	1	0.333	' '${R}/assessment.tsv'"
-check "status shows qa" contains <(bash "${REPO}/status.sh" -r "${R}") "^1ABC  *complete .*| qa: alt confs 2 (1 distinct), 1 flagged$"
+check "run table: one row, flagged count by column name" bash -c "[ \$(wc -l < '${R}/assessment.tsv') -eq 2 ] && [ \"\$(awk -F'\t' 'NR==1{for(i=1;i<=NF;i++)if(\$i==\"flagged_residues\")c=i;next}{print \$1, \$c}' '${R}/assessment.tsv')\" = '1ABC 1' ]"
+check "flagged list: residue with its reason" contains "${R}/assessment_flagged.tsv" "^1ABC	A	2	SER	occupancy_sum	conformer occupancies add up to 1.10$"
+check "report names the flagged list and counts" bash -c "grep -q 'Residues that need attention: 1 in 1 structures' '${T}/out11' && grep -q 'occupancy_sum  *1' '${T}/out11'"
+check "status shows qa" contains <(bash "${REPO}/status.sh" -r "${R}") "^1ABC  *complete .*| qa: 1 residues flagged$"
 bash "${REPO}/assess_results.sh" -r "${R}" > "${T}/out11b" 2>&1
 check "rerun skips assessed structures" contains "${T}/out11b" "Assessing 1 structures"
 bash "${REPO}/assess_results.sh" -r "${R}" -f > "${T}/out11c" 2>&1
 check "-f assesses again" contains "${T}/out11c" "Assessing 2 structures"
 bash "${REPO}/export_results.sh" -r "${R}" -o "${T}/export11" > /dev/null 2>&1
-check "export: assessment columns and files" bash -c "grep -q '^1ABC	complete	.*	2	1	1	$' '${T}/export11/summary.tsv' && ls '${T}'/export11/1ABC/1abc_assessment.tsv '${T}'/export11/1ABC/logs/assess.log"
+check "export: assessment columns and files" bash -c "grep -q '^1ABC	complete	.*	1	0	1		$' '${T}/export11/summary.tsv' && ls '${T}'/export11/1ABC/1abc_assessment.tsv '${T}'/export11/1ABC/logs/assess.log"
 rm "${S}/1ABC/status/post_qfit.done"
 bash "${REPO}/run_local.sh" -r "${R}" "${T}/ids.txt" > /dev/null 2>&1
 check "post_qfit rerun removes the old assessment" bash -c "[ -f '${S}/1ABC/status/post_qfit.done' ] && [ ! -e '${q}.txt' ]"
+
+echo "12. Assessment decisions against a model's input (fake maps)"
+# assess_residue with map lookups that are plain functions: CC 0.9 at the
+# 'density' positions, 0.1 elsewhere.
+python3 - "${REPO}/stages" > "${T}/out12" 2>&1 <<'EOF'
+import sys, os, tempfile
+sys.path.insert(0, sys.argv[1])
+import assess_model as m
+
+def pdb(atoms):  # (resname, resseq, altloc, name, x, y, occ)
+    lines = ["ATOM  %5d  %-3s%1s%3s A%4d    %8.3f%8.3f%8.3f%6.2f 20.00           %s"
+             % (i + 1, n, alt, rn, seq, x, y, 0.0, occ, n[0]) for i, (rn, seq, alt, n, x, y, occ) in enumerate(atoms)]
+    f = tempfile.NamedTemporaryFile("w", suffix=".pdb", delete=False)
+    f.write("\n".join(lines) + "\nEND\n"); f.close()
+    return m.read_residues(f.name)
+
+sites = {(1.0, 0.0, 0.0), (2.0, 0.0, 0.0)}
+fits = lambda xyz: 0.9 if tuple(xyz) in sites else 0.1
+poor = lambda xyz: 0.1
+maps = {"omit": lambda xyz: 1.0, "diff": lambda xyz: 0.0}
+def lys(seq, alt, y, occ=1.0):
+    return [("LYS", seq, alt, "CA", 0.0, 0.0, occ), ("LYS", seq, alt, "CB", 0.5, 0.0, occ),
+            ("LYS", seq, alt, "CG", 1.0, y, occ), ("LYS", seq, alt, "CD", 2.0, y, occ)]
+pre = pdb(lys(1, " ", 0.0) + lys(2, " ", 5.0) + lys(3, " ", 0.0) + lys(4, " ", 0.0))
+fin = pdb(lys(1, " ", 3.0)                     # moved 3 A out of density
+          + lys(2, " ", 5.0)                   # stays put, never in density
+          + lys(3, "A", 0.0, 0.5) + lys(3, "B", 3.0, 0.5)   # A fits, B moved out
+          + lys(4, " ", 0.0))                  # stays put; lower CC in the final model only
+def run(seq, final_cc=fits):
+    r = m.assess_residue(fin[("A", str(seq))], pre[("A", str(seq))], maps, final_cc, fits)
+    print(seq, ",".join(r["issues"]) or "-", ";".join(r["notes"]) or "-", r["n_distinct"],
+          "%.2f %.2f %.2f" % (r["pre_cc"], r["final_cc"], r["shift"]), r["reasons"])
+run(1); run(2); run(3); run(4, final_cc=poor)
+glu = lambda a, b: [("GLU", 5, " ", "CD", 0.0, 0.0, 1.0), ("GLU", 5, " ", a, 1.0, 0.0, 1.0), ("GLU", 5, " ", b, 2.0, 0.0, 1.0)]
+print("swap", "%.2f" % m.max_shift(m.side_chain(m.conformers(pdb(glu("OE1", "OE2"))[("A", "5")])[" "]),
+                                    m.side_chain(m.conformers(pdb(glu("OE2", "OE1"))[("A", "5")])[" "]), "GLU"))
+EOF
+check "moved out of density: worse_than_input, with the reason" bash -c "grep -q \"^1 worse_than_input - 1 0.90 0.10 3.00 \['qFit moved the side chain 3.0 A out of density: CC with the omit map 0.90 before qFit, 0.10 after'\]\" '${T}/out12'"
+check "weak density, not moved: weak_before_qfit note only" contains "${T}/out12" "^2 - weak_before_qfit 1 0.10 0.10 0.00 \[\]"
+check "multiconformer: judged by its worst conformer" contains "${T}/out12" "^3 worse_than_input - 2 0.90 0.10 3.00"
+check "worse but not moved: worse_in_place note only" contains "${T}/out12" "^4 - worse_in_place 1 0.90 0.10 0.00 \[\]"
+check "swapped symmetric atom names are not a shift" contains "${T}/out12" "^swap 0.00$"
 
 echo
 echo "${PASS} passed, ${FAIL} failed"
