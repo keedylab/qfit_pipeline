@@ -15,7 +15,10 @@ Side-chain fit: real-space correlation (CC) with the omit map, computed as
 phenix.real_space_correlation does (model Fc map at the map's resolution,
 CC of each atom within a resolution-dependent radius) and averaged over the
 side-chain atoms of a conformer. A residue is judged by its worst conformer,
-in the pre-qFit model (pre_cc) and in the final model (final_cc).
+in the pre-qFit model (pre_cc) and in the final model (final_cc). Before and
+after are compared on the same atoms: the side-chain atoms present in both
+models. Atoms qFit added to a side chain that was truncated in its input are
+reported separately (rebuilt_from_truncated).
 
 Problems (issues column; these residues need attention):
   worse_than_input     qFit moved the side chain out of density that its input
@@ -29,9 +32,17 @@ Notes (notes column; information, not problems):
                        either (pre_cc below FIT_CC): disorder in the data, not
                        a qFit error. worse_than_input and weak_alt_density are
                        not raised for it.
+  rebuilt_from_truncated 3 (CD,OE1,OE2)  the input side chain was truncated
+                       (depositors often leave out atoms without density) and
+                       qFit added these atoms; added_cc is their CC with the
+                       omit map (worst conformer). With nothing beyond CB in
+                       the input there is nothing to compare, so this note is
+                       the only check.
   worse_in_place       final_cc fell below FIT_CC although the side chain did
                        not move more than MOVE_DIST (the change comes from
-                       elsewhere, e.g. neighbours or B-factors).
+                       elsewhere, e.g. neighbours or B-factors). Not given to
+                       rebuilt side chains, whose added atoms lower the CC of
+                       the shared atoms next to them.
   weak_alt_density B:0.3      an alternate conformer has omit density below
                        WEAK_SIGMA at its distinct atoms (more than
                        DISTINCT_DIST from the same atom in every other
@@ -245,7 +256,7 @@ def assess_residue(res, pre, maps, final_cc, pre_cc):
     alts = altlocs(res)
     full = conformers(res)
     r = {"n_conf": max(1, len(alts)), "occupancies": "", "occ_sum": None, "min_pair_rmsd": None,
-         "pre_cc": None, "final_cc": None, "shift": None,
+         "pre_cc": None, "final_cc": None, "shift": None, "added": [], "added_cc": None,
          "omit_density": {}, "min_difference": {}, "issues": [], "reasons": [], "notes": []}
 
     # Alternate conformers: duplicates and occupancies.
@@ -267,25 +278,42 @@ def assess_residue(res, pre, maps, final_cc, pre_cc):
     if any(a < b for a, b in dups):
         r["notes"].append("duplicates " + ",".join("%s=%s" % p for p in sorted(dups) if p[0] < p[1]))
 
+    # Side-chain atoms qFit added to a side chain truncated in its input.
+    final_sc = {a: side_chain(c) for a, c in full.items()}
+    pre_sc = [side_chain(c) for c in conformers(pre).values()] if pre else []
+    pre_names = {n for sc in pre_sc for n in sc}
+    if pre:
+        order = [n for sc in final_sc.values() for n in sc]
+        r["added"] = sorted({n for n in order if n not in pre_names}, key=order.index)
+        if r["added"]:
+            r["notes"].append("rebuilt_from_truncated %d (%s)" % (len(r["added"]), ",".join(r["added"])))
+
     if maps:
         omit, diff = maps["omit"], maps["diff"]
-        # Side chain against the pre-qFit model, on the same omit map.
-        final_sc = {a: side_chain(c) for a, c in full.items()}
+        if r["added"]:
+            added_v = [mean_of(final_cc, [xyz for n, xyz in sc.items() if n in r["added"]]) for sc in final_sc.values()]
+            r["added_cc"] = min(v for v in added_v if v is not None)
+        # Side chain against the pre-qFit model, on the same omit map and the
+        # same atoms (those present in both models).
+        common = {n for sc in final_sc.values() for n in sc} & pre_names
+        final_sc = {a: {n: xyz for n, xyz in sc.items() if n in common} for a, sc in final_sc.items()}
+        pre_sc = [{n: xyz for n, xyz in sc.items() if n in common} for sc in pre_sc]
         final_v = {a: mean_of(final_cc, list(sc.values())) for a, sc in final_sc.items() if sc}
-        pre_sc = [side_chain(c) for c in conformers(pre).values()] if pre else []
         pre_v = [mean_of(pre_cc, list(sc.values())) for sc in pre_sc if sc]
-        if final_v:
+        if final_v and pre_v:
             worst = min(final_v, key=final_v.get)
             r["final_cc"] = final_v[worst]
-            if pre_v:
-                r["pre_cc"] = min(pre_v)
-                shifts = [s for s in (max_shift(final_sc[worst], sc, res["name"]) for sc in pre_sc) if s is not None]
-                r["shift"] = min(shifts) if shifts else None
+            r["pre_cc"] = min(pre_v)
+            shifts = [s for s in (max_shift(final_sc[worst], sc, res["name"]) for sc in pre_sc) if s is not None]
+            r["shift"] = min(shifts) if shifts else None
         weak_before = r["pre_cc"] is not None and r["pre_cc"] < FIT_CC
         if weak_before:
             r["notes"].append("weak_before_qfit")
         elif r["pre_cc"] is not None and r["final_cc"] < FIT_CC and r["shift"] is not None and r["shift"] <= MOVE_DIST:
-            r["notes"].append("worse_in_place")
+            # Not for a rebuilt side chain: the added atoms lower the CC of
+            # the shared atoms next to them.
+            if not r["added"]:
+                r["notes"].append("worse_in_place")
         elif r["pre_cc"] is not None and r["final_cc"] < FIT_CC and r["shift"] is not None:
             r["issues"].append("worse_than_input")
             r["reasons"].append("qFit moved the side chain %.1f A out of density: CC with the omit map %.2f before qFit, %.2f after"
@@ -320,7 +348,7 @@ def per_conf(d, f="%.2f"):
 
 
 COLUMNS = ["chain", "residue", "resname", "issues", "reason", "notes", "n_conf", "n_distinct",
-           "pre_cc", "final_cc", "shift", "occupancies", "occ_sum", "min_pair_rmsd",
+           "pre_cc", "final_cc", "shift", "added_atoms", "added_cc", "occupancies", "occ_sum", "min_pair_rmsd",
            "omit_density", "min_difference"]
 
 
@@ -359,7 +387,7 @@ def main():
             f.write("\t".join([
                 chain, resseq, name, ",".join(r["issues"]), "; ".join(r["reasons"]), "; ".join(r["notes"]),
                 str(r["n_conf"]), str(r["n_distinct"]), fmt(r["pre_cc"]), fmt(r["final_cc"]),
-                fmt(r["shift"]), r["occupancies"], fmt(r["occ_sum"]), fmt(r["min_pair_rmsd"]),
+                fmt(r["shift"]), ",".join(r["added"]), fmt(r["added_cc"]), r["occupancies"], fmt(r["occ_sum"]), fmt(r["min_pair_rmsd"]),
                 per_conf(r["omit_density"]), per_conf(r["min_difference"])]) + "\n")
 
     rs = [r for _, _, _, r in rows]
@@ -385,6 +413,7 @@ def main():
         ("occupancy_sum", count("occupancy_sum")),
         ("worse_in_place", noted("worse_in_place")),
         ("weak_before_qfit", noted("weak_before_qfit")),
+        ("rebuilt_from_truncated", noted("rebuilt_from_truncated")),
         ("weak_alt_density", noted("weak_alt_density")),
         ("negative_difference", noted("negative_difference")),
         ("fit_before_qfit", fit_before),
