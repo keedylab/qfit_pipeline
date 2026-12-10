@@ -291,8 +291,8 @@ cp "${S}/1ABC/1abc_qFit.pdb" "${S}/1ABC/1abc.updated_refine_001.pdb"   # pre-qFi
 echo HETATM > "${S}/2XYZ/2xyz_qFit.pdb"   # no protein: cannot be assessed
 bash "${REPO}/assess_results.sh" -r "${R}" -j 2 > "${T}/out11" 2>&1; rc=$?
 q="${S}/1ABC/1abc_assessment"
-check "LEU 1 duplicate (A=B): one distinct conformer, a note, not a problem" bash -c "grep -q '^A	1	LEU			duplicates A=B	2	1				A:0.60,B:0.40	1.00	0.20		$' '${q}.tsv'"
-check "SER 2 occupancy sum, with its reason" bash -c "grep -q '^A	2	SER	occupancy_sum	conformer occupancies add up to 1.10		2	2				A:0.60,B:0.50	1.10	1.06		$' '${q}.tsv'"
+check "LEU 1 duplicate (A=B): one distinct conformer, a note, not a problem" bash -c "grep -q '^A	1	LEU			duplicates A=B	2	1						A:0.60,B:0.40	1.00	0.20		$' '${q}.tsv'"
+check "SER 2 occupancy sum, with its reason" bash -c "grep -q '^A	2	SER	occupancy_sum	conformer occupancies add up to 1.10		2	2						A:0.60,B:0.50	1.10	1.06		$' '${q}.tsv'"
 check "every protein residue listed, water not" bash -c "[ \$(wc -l < '${q}.tsv') -eq 4 ] && grep -q '^A	3	ALA		' '${q}.tsv'"
 check "summary counts" bash -c "grep -qx 'residues=3' '${q}.txt' && grep -qx 'multiconf_residues=2' '${q}.txt' && grep -qx 'distinct_multiconf_residues=1' '${q}.txt' && grep -qx 'duplicate_residues=1' '${q}.txt' && grep -qx 'flagged_residues=1' '${q}.txt' && grep -qx 'attention=' '${q}.txt'"
 check "density checks skipped and reported without iotbx" bash -c "grep -q '^density_checked=iotbx not available' '${q}.txt' && grep -q '1ABC: density not checked' '${T}/out11'"
@@ -344,6 +344,20 @@ def run(seq, final_cc=fits):
     print(seq, ",".join(r["issues"]) or "-", ";".join(r["notes"]) or "-", r["n_distinct"],
           "%.2f %.2f %.2f" % (r["pre_cc"], r["final_cc"], r["shift"]), r["reasons"])
 run(1); run(2); run(3); run(4, final_cc=poor)
+# Truncated input side chains: GLU 6 stops at CG in the input (CG still fits),
+# GLU 7 has nothing beyond CB; qFit adds CD, OE1, OE2 where there is no density.
+def glu(seq, full):
+    atoms = [("GLU", seq, " ", "CA", 0.0, 0.0, 1.0), ("GLU", seq, " ", "CB", 0.5, 0.0, 1.0)]
+    if full is not None:
+        atoms.append(("GLU", seq, " ", "CG", 1.0, 0.0, 1.0))
+    if full:
+        atoms += [("GLU", seq, " ", n, x, 4.0, 1.0) for n, x in (("CD", 2.0), ("OE1", 3.0), ("OE2", 3.5))]
+    return atoms
+pre_t, fin_t = pdb(glu(6, False) + glu(7, None)), pdb(glu(6, True) + glu(7, True))
+for seq in (6, 7):
+    r = m.assess_residue(fin_t[("A", str(seq))], pre_t[("A", str(seq))], maps, fits, fits)
+    print("trunc", seq, ",".join(r["issues"]) or "-", ";".join(r["notes"]) or "-",
+          " ".join("-" if r[k] is None else "%.2f" % r[k] for k in ("pre_cc", "final_cc", "shift", "added_cc")))
 glu = lambda a, b: [("GLU", 5, " ", "CD", 0.0, 0.0, 1.0), ("GLU", 5, " ", a, 1.0, 0.0, 1.0), ("GLU", 5, " ", b, 2.0, 0.0, 1.0)]
 print("swap", "%.2f" % m.max_shift(m.side_chain(m.conformers(pdb(glu("OE1", "OE2"))[("A", "5")])[" "]),
                                     m.side_chain(m.conformers(pdb(glu("OE2", "OE1"))[("A", "5")])[" "]), "GLU"))
@@ -353,6 +367,8 @@ check "weak density, not moved: weak_before_qfit note only" contains "${T}/out12
 check "multiconformer: judged by its worst conformer" contains "${T}/out12" "^3 worse_than_input - 2 0.90 0.10 3.00"
 check "worse but not moved: worse_in_place note only" contains "${T}/out12" "^4 - worse_in_place 1 0.90 0.10 0.00 \[\]"
 check "swapped symmetric atom names are not a shift" contains "${T}/out12" "^swap 0.00$"
+check "truncated input: compared on the atoms it had, added atoms reported" contains "${T}/out12" "^trunc 6 - rebuilt_from_truncated 3 (CD,OE1,OE2) 0.90 0.90 0.00 0.10$"
+check "no side chain in the input: the note is the only check" contains "${T}/out12" "^trunc 7 - rebuilt_from_truncated 4 (CG,CD,OE1,OE2) - - - 0.30$"
 
 echo
 echo "${PASS} passed, ${FAIL} failed"

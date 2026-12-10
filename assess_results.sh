@@ -88,7 +88,7 @@ if [ ${#todo[@]} -gt 0 ]; then
 fi
 
 # One row per assessed structure, and one list of every flagged residue.
-keys="attention flagged_residues worse_than_input frac_worse_than_input occupancy_sum worse_in_place weak_before_qfit weak_alt_density negative_difference fit_before_qfit residues multiconf_residues distinct_multiconf_residues frac_distinct_multiconf duplicate_residues max_conformers resolution density_checked compared_with_input"
+keys="attention flagged_residues worse_than_input frac_worse_than_input occupancy_sum worse_in_place weak_before_qfit rebuilt_from_truncated weak_alt_density negative_difference fit_before_qfit residues multiconf_residues distinct_multiconf_residues frac_distinct_multiconf duplicate_residues max_conformers resolution density_checked compared_with_input"
 table="${RUN_DIR}/assessment.tsv"
 flagged="${RUN_DIR}/assessment_flagged.tsv"
 {

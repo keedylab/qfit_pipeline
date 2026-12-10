@@ -237,8 +237,8 @@ id    chain  residue  resname  issues            reason
 its atoms beyond CB with the composite omit map, computed as
 `phenix.real_space_correlation` does. The omit map is computed before qFit,
 so it is not biased towards qFit's conformers, and the same map judges the
-pre-qFit and the final model. A residue with alternate conformers is judged by
-its worst conformer.
+pre-qFit and the final model, on the same atoms (those present in both). A
+residue with alternate conformers is judged by its worst conformer.
 
 | Result | Meaning | Needs attention? |
 |---|---|---|
@@ -248,6 +248,7 @@ its worst conformer.
 | *structure:* > 50% of residues with distinct alt confs | | **yes**: inspect the whole model |
 | `weak_before_qfit` (note) | the side chain did not fit before qFit either (CC < 0.5) | no: disorder in the data, not a qFit error |
 | `worse_in_place` (note) | CC fell below 0.5 although qFit did not move the side chain | no: the change comes from elsewhere (neighbours, B-factors) |
+| `rebuilt_from_truncated` (note) | the input side chain was truncated (depositors often leave out atoms without density) and qFit added the listed atoms; `added_cc` is their CC with the omit map | no: a modelling convention, not a qFit error. Filter on `added_cc` to leave out rebuilt atoms without density |
 | `weak_alt_density`, `negative_difference` (notes) | an alternate conformer has < 0.5σ omit density, or mFo-DFc < −3σ, at the atoms where it differs from the other conformers | look if you like: weaker evidence than `worse_than_input` |
 | `duplicates A=B` (note) | two conformers within 0.5 Å heavy-atom RMSD; counted once in `n_distinct` | no: qFit makes them on purpose (see [Results](#results)) |
 
@@ -265,7 +266,7 @@ Outputs:
 |---|---|
 | `<run_dir>/assessment_flagged.tsv` | every residue that needs attention, with the reason |
 | `<run_dir>/assessment.tsv` | one row per structure: `attention` (structure-level reasons), counts, `frac_worse_than_input`, distinct alt confs, resolution, R-free check |
-| `<id>_assessment.tsv` | one row per protein residue: issues, reason, notes, `n_conf`, `n_distinct`, `pre_cc`, `final_cc`, `shift`, occupancies, per-conformer omit density and mFo-DFc |
+| `<id>_assessment.tsv` | one row per protein residue: issues, reason, notes, `n_conf`, `n_distinct`, `pre_cc`, `final_cc`, `shift`, `added_atoms`, `added_cc`, occupancies, per-conformer omit density and mFo-DFc |
 | `<id>_assessment.txt` | summary (read by `status.sh` and `export_results.sh`) |
 | `logs/assess.log` | output of the check |
 
