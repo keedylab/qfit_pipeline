@@ -7,34 +7,45 @@ REPO=$(cd "$(dirname "$0")" && pwd)
 
 usage() {
   cat >&2 <<EOF
-Usage: $0 -r RUN_DIR [-c CONFIG] [-n] IDS_FILE
+Usage: $0 -r RUN_DIR [-c CONFIG] [-n] [-k] IDS_FILE
 
   -r RUN_DIR  run directory. New: created with CONFIG. Existing: continues the
               run with its own config, submitting only unfinished structures.
   -c CONFIG   config for a new run (default: ${REPO}/config.sh)
   -n          dry run: set up and print the sbatch commands without submitting
+  -k          take over queued structures: structures whose jobs from an
+              earlier launch of this run are all still pending (e.g. waiting
+              on a dependency) are resubmitted now, and those pending tasks
+              are cancelled first. Without -k they are skipped. Structures
+              with a running job are always skipped.
   IDS_FILE    one structure ID per line (blank lines and # comments ignored)
 
 Example:
   $0 -r /data/\$USER/qfit_runs/batch1 -c my_config.sh ids.txt
 To retry failed or interrupted structures, run the same command again
-(without -c): finished structures and finished stages are skipped.
+(without -c): finished structures and finished stages are skipped, and so are
+structures a job of this run is still running or queued for (-k: take over
+the queued ones).
 EOF
   exit 1
 }
 
-RUN_DIR=""; CONFIG=""; DRY_RUN=false
-while getopts "r:c:nh" opt; do
+RUN_DIR=""; CONFIG=""; DRY_RUN=false; TAKE_OVER=false
+while getopts "r:c:nkh" opt; do
   case "${opt}" in
     r) RUN_DIR="${OPTARG}" ;;
     c) CONFIG="${OPTARG}" ;;
     n) DRY_RUN=true ;;
+    k) TAKE_OVER=true ;;
     *) usage ;;
   esac
 done
 shift $((OPTIND - 1))
 [ -n "${RUN_DIR}" ] && [ $# -eq 1 ] || usage
 ${DRY_RUN} || command -v sbatch >/dev/null 2>&1 || { echo "sbatch not found." >&2; exit 1; }
+if ${TAKE_OVER} && ! ${DRY_RUN}; then
+  command -v scancel >/dev/null 2>&1 || { echo "scancel not found (needed for -k)." >&2; exit 1; }
+fi
 
 # shellcheck source=lib/setup_run.sh
 source "${REPO}/lib/setup_run.sh"
@@ -46,6 +57,19 @@ echo "Structures: ${N_TODO} to run (of $(wc -l < "${SUB_DIR}/requested_ids.txt" 
 if [ "${N_TODO}" -eq 0 ]; then
   echo "Nothing to submit."
   exit 0
+fi
+
+# -k: cancel the pending tasks of earlier launches for the structures taken
+# over. --state=PENDING leaves alone any task that started in the meantime.
+if [ -s "${CANCEL_FILE}" ]; then
+  echo "Taking over $(wc -l < "${CANCEL_FILE}" | tr -d ' ') queued tasks of earlier launches (list: ${CANCEL_FILE})."
+  if ${DRY_RUN}; then
+    echo "Dry run: would cancel them with scancel --state=PENDING."
+  else
+    # shellcheck disable=SC2046
+    scancel --state=PENDING $(cat "${CANCEL_FILE}") \
+      || { echo "scancel failed; nothing submitted (see ${CANCEL_FILE})." >&2; exit 1; }
+  fi
 fi
 
 common=(--parsable --export=ALL,QFIT_PIPELINE_REPO="${REPO}")

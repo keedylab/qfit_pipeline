@@ -171,6 +171,18 @@ just those IDs. `-l fixed` lists the structures with input fixes.
 stages: a structure that failed in
 `qfit` restarts at `qfit`.
 
+You can resubmit while jobs of the run are still running or queued: a
+structure with a running job is skipped, and so is one whose jobs are still
+waiting in the queue, so nothing runs twice. Jobs can wait for a long time,
+e.g. `post_qfit` tasks held back until a slow qFit task of the same launch
+finishes. To run those structures now instead, add `-k`: their pending tasks
+are cancelled (`scancel`, listed in the launch's `cancelled_tasks.txt`) and
+they are resubmitted in the new launch. Running tasks are never cancelled.
+
+```bash
+./submit_slurm.sh -r /data/$USER/qfit_runs/batch1 -k ids.txt
+```
+
 ### Structures that need a manual fix
 
 When a structure fails for a reason that needs a judgement (the log names the

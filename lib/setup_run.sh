@@ -4,8 +4,12 @@
 #   RUN_DIR    absolute run directory
 #   SUB_DIR    run_info/submissions/<time>/ for this launch
 #   TODO_FILE  IDs in this launch: those without a finished post_qfit stage
-#              that no stage rejected
+#              that no stage rejected and no job of this run is running or
+#              queued for
 #   N_TODO     number of lines in TODO_FILE
+#   CANCEL_FILE with TAKE_OVER=true: pending array tasks of earlier launches
+#              for the structures in TODO_FILE, to cancel before submitting
+#              (one per line; empty file if none)
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -80,6 +84,37 @@ ${err}"
   fi
 }
 
+# Array tasks of this run still in the SLURM queue, one line per task:
+# ID<TAB>job_task<TAB>state (PENDING, RUNNING, ...). Array task N of a
+# launch's job is line N of that launch's ids.txt. squeue -r lists array tasks
+# one per line; ranges that are still grouped (123_[4-10%40]) are expanded
+# here. Prints nothing without squeue or if squeue fails.
+queued_ids() {
+  local live sub
+  command -v squeue >/dev/null 2>&1 || return 0
+  live=$(squeue -h -r -u "$(whoami)" -o '%i %T' 2>/dev/null) || return 0
+  [ -n "${live}" ] || return 0
+  for sub in "${RUN_DIR}"/run_info/submissions/*/; do
+    [ -f "${sub}jobs.txt" ] && [ -f "${sub}ids.txt" ] || continue
+    awk -v ids="${sub}ids.txt" -v jobs="$(sed -n 's/^[a-z_]*=//p' "${sub}jobs.txt" | tr '\n' ' ')" '
+      BEGIN {
+        while ((getline l < ids) > 0) id[++n] = l
+        split(jobs, js, " "); for (x in js) job[js[x]] = 1
+      }
+      {
+        i = index($1, "_"); if (!i) next
+        j = substr($1, 1, i - 1); t = substr($1, i + 1)
+        if (!(j in job)) next
+        gsub(/[][]/, "", t); sub(/%.*/, "", t)
+        k = split(t, parts, ",")
+        for (p = 1; p <= k; p++) {
+          if (split(parts[p], ab, "-") == 1) ab[2] = ab[1]
+          for (x = ab[1] + 0; x <= ab[2] + 0; x++) if (x in id) print id[x] "\t" j "_" x "\t" $2
+        }
+      }' <<< "${live}"
+  done
+}
+
 setup_run() {
   local run_dir="$1" config="$2" ids_file="$3" bad id
   [ -f "${ids_file}" ] || die "ID list not found: ${ids_file}"
@@ -100,8 +135,14 @@ Leave out -c to continue this run, or use a new run directory for new settings."
   source "${RUN_DIR}/run_info/config.sh"
   [ -z "${INPUT_DIR}" ] || [ -d "${INPUT_DIR}" ] || die "INPUT_DIR not found: ${INPUT_DIR}"
 
+  # One directory per launch; a second launch within the same second gets a suffix.
   SUB_DIR="${RUN_DIR}/run_info/submissions/$(date '+%Y%m%d_%H%M%S')"
-  mkdir -p "${SUB_DIR}"
+  local n=1 base="${SUB_DIR}"
+  mkdir -p "${RUN_DIR}/run_info/submissions" || die "cannot create ${RUN_DIR}/run_info/submissions"
+  while ! mkdir "${SUB_DIR}" 2>/dev/null; do
+    n=$((n + 1)); SUB_DIR="${base}_${n}"
+    [ ${n} -le 100 ] || die "cannot create a launch directory under ${RUN_DIR}/run_info/submissions"
+  done
   normalize_ids "${ids_file}" > "${SUB_DIR}/requested_ids.txt"
   bad=$(grep -v -E '^[A-Z0-9][A-Z0-9_.-]*$' "${SUB_DIR}/requested_ids.txt")
   [ -z "${bad}" ] || die "invalid IDs in ${ids_file}: $(echo ${bad})"
@@ -112,11 +153,16 @@ Leave out -c to continue this run, or use a new run directory for new settings."
   cat "${RUN_DIR}/run_info/ids.txt" "${SUB_DIR}/requested_ids.txt" | awk '!seen[$0]++' \
     > "${RUN_DIR}/run_info/ids.txt.tmp" && mv "${RUN_DIR}/run_info/ids.txt.tmp" "${RUN_DIR}/run_info/ids.txt"
 
-  # Skip finished and rejected structures, and ones a live job is still
-  # working on.
+  # Skip finished and rejected structures, and ones a job of this run is still
+  # running or queued for. With TAKE_OVER=true, structures whose tasks are
+  # all still pending are taken into this launch instead, and those tasks go
+  # to CANCEL_FILE.
   TODO_FILE="${SUB_DIR}/ids.txt"
+  CANCEL_FILE="${SUB_DIR}/cancelled_tasks.txt"
   : > "${TODO_FILE}"
-  local s state busy rejected
+  : > "${CANCEL_FILE}"
+  local s state busy rejected queued mine
+  queued=$(queued_ids)
   while IFS= read -r id; do
     [ -f "${RUN_DIR}/structures/${id}/status/post_qfit.done" ] && continue
     busy=""; rejected=""
@@ -132,6 +178,18 @@ Leave out -c to continue this run, or use a new run directory for new settings."
     if [ -n "${rejected}" ]; then
       echo "Skipping ${id}: rejected at ${rejected} (delete status/${rejected}.rejected to run it again)." >&2
       continue
+    fi
+    mine=$(awk -F'\t' -v id="${id}" '$1 == id' <<< "${queued}")
+    if [ -n "${mine}" ]; then
+      if awk -F'\t' '$3 != "PENDING" {found = 1} END {exit !found}' <<< "${mine}"; then
+        echo "Skipping ${id}: job $(awk -F'\t' '$3 != "PENDING" {print $2; exit}' <<< "${mine}") is running." >&2
+        continue
+      elif [ "${TAKE_OVER:-false}" = true ]; then
+        cut -f2 <<< "${mine}" >> "${CANCEL_FILE}"
+      else
+        echo "Skipping ${id}: still queued (job $(cut -f2 <<< "${mine}" | paste -sd, -)); -k cancels and resubmits it." >&2
+        continue
+      fi
     fi
     echo "${id}" >> "${TODO_FILE}"
   done < "${SUB_DIR}/requested_ids.txt"
