@@ -60,7 +60,11 @@ printf "|--(resolution: 1.5 - 30 A, n_refl.=20000 (all), ${STUB_FINAL_FREE:-5.00
 for c in create_restraints_file.py redistribute_cull_low_occupancies remove_duplicates; do stub "$c" 'exit 0'; done
 stub sbatch 'n=$(cat '"${T}"'/sbatch_n 2>/dev/null || echo 100); n=$((n + 1)); echo $n > '"${T}"'/sbatch_n
 printf "%s\n" "$@" > '"${T}"'/sbatch_$n.args; echo "$n;cluster1"'
-stub squeue 'case "$*" in *"${STUB_ALIVE_JOB:-none}"*) echo "  $STUB_ALIVE_JOB R" ;; esac'
+# squeue -j JOB: alive if JOB is STUB_ALIVE_JOB. squeue -u USER: prints STUB_QUEUE ("job_task STATE" lines).
+stub squeue 'case "$*" in
+  *" -u "*) [ -n "${STUB_QUEUE:-}" ] && printf "%s\n" "${STUB_QUEUE}" ;;
+  *"${STUB_ALIVE_JOB:-none}"*) echo "  $STUB_ALIVE_JOB R" ;; esac'
+stub scancel 'printf "%s\n" "$@" > '"${T}"'/scancel.args'
 # apptainer exec --bind BINDS IMAGE CMD...  ->  run CMD natively
 stub apptainer 'case "$1" in
   exec) echo "$@" >> '"${T}"'/apptainer_calls; shift 4; exec "$@" ;;
@@ -162,6 +166,20 @@ check "SLURM cores override config (2)" contains "${R}/structures/2XYZ/qfit_args
 check "job recorded in done marker" contains "${R}/structures/2XYZ/status/qfit.done" "job=7_2"
 bash "${REPO}/submit_slurm.sh" -r "${R}" "${T}/ids.txt" > "${T}/out6b" 2>&1
 check "resubmitting a finished run submits nothing" contains "${T}/out6b" "Nothing to submit"
+# Queued jobs of an earlier launch: a new run submitted as jobs 104-106 that has not started.
+R="${T}/run6q"
+bash "${REPO}/submit_slurm.sh" -r "${R}" -c "${T}/config.sh" "${T}/ids.txt" > /dev/null 2>&1
+rm -f "${T}/scancel.args"
+STUB_QUEUE=$'106_1 PENDING' bash "${REPO}/submit_slurm.sh" -r "${R}" -n "${T}/ids.txt" > "${T}/out6n" 2>&1
+check "dry run: shows the take-over, cancels nothing" bash -c "grep -q 'Taking over 1 queued tasks' '${T}/out6n' && grep -q 'Dry run: would cancel' '${T}/out6n' && [ ! -e '${T}/scancel.args' ]"
+STUB_QUEUE=$'105_1 PENDING\n106_[1-2%100] PENDING\n999_1 PENDING' \
+  bash "${REPO}/run_local.sh" -r "${R}" "${T}/ids.txt" > "${T}/out6l" 2>&1
+check "run_local: queued structures skipped, not cancelled" bash -c "grep -q 'Skipping 1ABC: still queued on SLURM (job 105_1,106_1)' '${T}/out6l' && grep -q 'Skipping 2XYZ: still queued on SLURM (job 106_2)' '${T}/out6l' && [ ! -e '${T}/scancel.args' ]"
+STUB_QUEUE=$'104_2 RUNNING\n106_[1-2%100] PENDING\n999_1 PENDING' \
+  bash "${REPO}/submit_slurm.sh" -r "${R}" "${T}/ids.txt" > "${T}/out6k" 2>&1
+check "resubmit: structure with a running task skipped" contains "${T}/out6k" "Skipping 2XYZ: job 104_2 is running"
+check "resubmit: pending tasks of the taken-over structure cancelled, only those" bash -c "[ \"\$(tr '\n' ' ' < '${T}/scancel.args')\" = '--state=PENDING 106_1 ' ]"
+check "resubmit: taken-over structure submitted" bash -c "grep -q 'Structures: 1 to run' '${T}/out6k' && [ \"\$(cat \$(ls -d '${R}'/run_info/submissions/*/ | tail -n 1)ids.txt)\" = 1ABC ]"
 
 echo "7. Container mode and environment checks"
 R="${T}/run7"; touch "${T}/image.sif"; cfg "${T}/config_c.sh" "${T}/image.sif"

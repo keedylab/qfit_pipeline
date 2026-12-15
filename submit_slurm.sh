@@ -18,7 +18,11 @@ Usage: $0 -r RUN_DIR [-c CONFIG] [-n] IDS_FILE
 Example:
   $0 -r /data/\$USER/qfit_runs/batch1 -c my_config.sh ids.txt
 To retry failed or interrupted structures, run the same command again
-(without -c): finished structures and finished stages are skipped.
+(without -c): finished structures and finished stages are skipped, and so are
+structures a job of this run is still running. Structures whose jobs from an
+earlier launch are still pending (e.g. stuck behind a dependency) are taken
+over: those pending tasks are cancelled and the structures are submitted in
+this launch. Running tasks are never cancelled.
 EOF
   exit 1
 }
@@ -38,6 +42,7 @@ ${DRY_RUN} || command -v sbatch >/dev/null 2>&1 || { echo "sbatch not found." >&
 
 # shellcheck source=lib/setup_run.sh
 source "${REPO}/lib/setup_run.sh"
+TAKE_OVER=true   # structures with only pending jobs are taken over (below)
 setup_run "${RUN_DIR}" "${CONFIG}" "$1"
 
 echo "Run:        ${RUN_DIR}"
@@ -46,6 +51,20 @@ echo "Structures: ${N_TODO} to run (of $(wc -l < "${SUB_DIR}/requested_ids.txt" 
 if [ "${N_TODO}" -eq 0 ]; then
   echo "Nothing to submit."
   exit 0
+fi
+
+# Cancel the pending tasks of earlier launches for the structures taken over. --state=PENDING leaves alone any task that started in the meantime.
+if [ -s "${CANCEL_FILE}" ]; then
+  echo "Taking over $(wc -l < "${CANCEL_FILE}" | tr -d ' ') queued tasks of earlier launches (list: ${CANCEL_FILE})."
+  if ${DRY_RUN}; then
+    echo "Dry run: would cancel them with scancel --state=PENDING."
+  elif ! command -v scancel >/dev/null 2>&1; then
+    echo "scancel not found; nothing submitted (queued tasks: ${CANCEL_FILE})." >&2; exit 1
+  else
+    # shellcheck disable=SC2046
+    scancel --state=PENDING $(cat "${CANCEL_FILE}") \
+      || { echo "scancel failed; nothing submitted (see ${CANCEL_FILE})." >&2; exit 1; }
+  fi
 fi
 
 common=(--parsable --export=ALL,QFIT_PIPELINE_REPO="${REPO}")

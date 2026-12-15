@@ -171,6 +171,15 @@ just those IDs. `-l fixed` lists the structures with input fixes.
 stages: a structure that failed in
 `qfit` restarts at `qfit`.
 
+You can resubmit while jobs of the run are still running or queued, and
+nothing runs twice. A structure with a running job is skipped; running tasks
+are never cancelled. A structure whose jobs are all still waiting in the
+queue (e.g. `post_qfit` tasks held back until a slow qFit task of the same
+launch finishes, or stuck behind a dependency that will never be met) is
+taken over: its pending tasks are cancelled (`scancel`, listed in the
+launch's `cancelled_tasks.txt`) and it is submitted in the new launch. `-n`
+shows what would be cancelled without cancelling anything.
+
 ### Structures that need a manual fix
 
 When a structure fails for a reason that needs a judgement (the log names the
