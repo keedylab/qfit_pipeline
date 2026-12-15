@@ -169,18 +169,17 @@ check "resubmitting a finished run submits nothing" contains "${T}/out6b" "Nothi
 # Queued jobs of an earlier launch: a new run submitted as jobs 104-106 that has not started.
 R="${T}/run6q"
 bash "${REPO}/submit_slurm.sh" -r "${R}" -c "${T}/config.sh" "${T}/ids.txt" > /dev/null 2>&1
+rm -f "${T}/scancel.args"
+STUB_QUEUE=$'106_1 PENDING' bash "${REPO}/submit_slurm.sh" -r "${R}" -n "${T}/ids.txt" > "${T}/out6n" 2>&1
+check "dry run: shows the take-over, cancels nothing" bash -c "grep -q 'Taking over 1 queued tasks' '${T}/out6n' && grep -q 'Dry run: would cancel' '${T}/out6n' && [ ! -e '${T}/scancel.args' ]"
 STUB_QUEUE=$'105_1 PENDING\n106_[1-2%100] PENDING\n999_1 PENDING' \
-  bash "${REPO}/submit_slurm.sh" -r "${R}" "${T}/ids.txt" > "${T}/out6q" 2>&1
-check "queued structures skipped, with the job" bash -c "grep -q 'Skipping 1ABC: still queued (job 105_1,106_1); -k cancels' '${T}/out6q' && grep -q 'Skipping 2XYZ: still queued (job 106_2)' '${T}/out6q' && grep -q 'Nothing to submit' '${T}/out6q'"
-rm -f "${T}/scancel.args"
-STUB_QUEUE=$'104_2 RUNNING\n106_[1-2%100] PENDING' \
-  bash "${REPO}/submit_slurm.sh" -r "${R}" -k "${T}/ids.txt" > "${T}/out6k" 2>&1
-check "-k: structure with a running task still skipped" contains "${T}/out6k" "Skipping 2XYZ: job 104_2 is running"
-check "-k: pending tasks of the taken-over structure cancelled, only those" bash -c "[ \"\$(tr '\n' ' ' < '${T}/scancel.args')\" = '--state=PENDING 106_1 ' ]"
-check "-k: taken-over structure resubmitted" bash -c "grep -q 'Structures: 1 to run' '${T}/out6k' && [ \"\$(cat \$(ls -d '${R}'/run_info/submissions/*/ | tail -n 1)ids.txt)\" = 1ABC ]"
-rm -f "${T}/scancel.args"
-STUB_QUEUE=$'106_1 PENDING' bash "${REPO}/submit_slurm.sh" -r "${R}" -k -n "${T}/ids.txt" > "${T}/out6n" 2>&1
-check "-k -n: dry run cancels nothing" bash -c "grep -q 'Dry run: would cancel' '${T}/out6n' && [ ! -e '${T}/scancel.args' ]"
+  bash "${REPO}/run_local.sh" -r "${R}" "${T}/ids.txt" > "${T}/out6l" 2>&1
+check "run_local: queued structures skipped, not cancelled" bash -c "grep -q 'Skipping 1ABC: still queued on SLURM (job 105_1,106_1)' '${T}/out6l' && grep -q 'Skipping 2XYZ: still queued on SLURM (job 106_2)' '${T}/out6l' && [ ! -e '${T}/scancel.args' ]"
+STUB_QUEUE=$'104_2 RUNNING\n106_[1-2%100] PENDING\n999_1 PENDING' \
+  bash "${REPO}/submit_slurm.sh" -r "${R}" "${T}/ids.txt" > "${T}/out6k" 2>&1
+check "resubmit: structure with a running task skipped" contains "${T}/out6k" "Skipping 2XYZ: job 104_2 is running"
+check "resubmit: pending tasks of the taken-over structure cancelled, only those" bash -c "[ \"\$(tr '\n' ' ' < '${T}/scancel.args')\" = '--state=PENDING 106_1 ' ]"
+check "resubmit: taken-over structure submitted" bash -c "grep -q 'Structures: 1 to run' '${T}/out6k' && [ \"\$(cat \$(ls -d '${R}'/run_info/submissions/*/ | tail -n 1)ids.txt)\" = 1ABC ]"
 
 echo "7. Container mode and environment checks"
 R="${T}/run7"; touch "${T}/image.sif"; cfg "${T}/config_c.sh" "${T}/image.sif"

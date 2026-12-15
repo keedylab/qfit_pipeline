@@ -7,7 +7,7 @@
 #              that no stage rejected and no job of this run is running or
 #              queued for
 #   N_TODO     number of lines in TODO_FILE
-#   CANCEL_FILE with TAKE_OVER=true: pending array tasks of earlier launches
+#   CANCEL_FILE with TAKE_OVER=true (submit_slurm.sh): pending array tasks of earlier launches
 #              for the structures in TODO_FILE, to cancel before submitting
 #              (one per line; empty file if none)
 
@@ -154,9 +154,10 @@ Leave out -c to continue this run, or use a new run directory for new settings."
     > "${RUN_DIR}/run_info/ids.txt.tmp" && mv "${RUN_DIR}/run_info/ids.txt.tmp" "${RUN_DIR}/run_info/ids.txt"
 
   # Skip finished and rejected structures, and ones a job of this run is still
-  # running or queued for. With TAKE_OVER=true, structures whose tasks are
-  # all still pending are taken into this launch instead, and those tasks go
-  # to CANCEL_FILE.
+  # running or queued for. With TAKE_OVER=true (submit_slurm.sh), structures
+  # whose tasks are all still pending are taken into this launch instead, and
+  # those tasks go to CANCEL_FILE. run_local.sh does not cancel SLURM jobs, so
+  # it skips them.
   TODO_FILE="${SUB_DIR}/ids.txt"
   CANCEL_FILE="${SUB_DIR}/cancelled_tasks.txt"
   : > "${TODO_FILE}"
@@ -187,7 +188,7 @@ Leave out -c to continue this run, or use a new run directory for new settings."
       elif [ "${TAKE_OVER:-false}" = true ]; then
         cut -f2 <<< "${mine}" >> "${CANCEL_FILE}"
       else
-        echo "Skipping ${id}: still queued (job $(cut -f2 <<< "${mine}" | paste -sd, -)); -k cancels and resubmits it." >&2
+        echo "Skipping ${id}: still queued on SLURM (job $(cut -f2 <<< "${mine}" | paste -sd, -)); submit_slurm.sh takes it over." >&2
         continue
       fi
     fi
