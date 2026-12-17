@@ -164,7 +164,27 @@ ID         STATE        STAGE      DETAIL
 ```
 
 `-l failed` (or `flagged`, `rejected`, `interrupted`, `pending`, ...) prints
-just those IDs. `-l fixed` lists the structures with input fixes.
+just those IDs. `-l fixed` lists the structures with input fixes. `-t` prints
+the same information as a tab-separated table, for spreadsheets and scripts.
+
+### Dashboard (optional)
+
+The same information is also available in a browser: every run with its
+counts, one row per structure (filter by state or "needs attention", search,
+sort), and per structure its stages, failure reason and log, R-free, input
+fixes, assessment results and the paths of its models and maps.
+
+```bash
+./dashboard.sh /data/$USER/qfit_runs/batch1      # one run (or several)
+./dashboard.sh /data/$USER/qfit_runs             # every run in a folder
+```
+
+It prints a link to open. On a remote machine such as a cluster login node,
+first run the `ssh -N -L ...` command it prints on your own computer, then open
+the link there. The dashboard is read-only: it only reads files and never
+starts, stops or changes anything, so it is light enough for a login node. It
+listens only on that machine, and the link carries a secret token; keep it
+private. It needs only `python3` (3.7 or later). Ctrl-C stops it.
 
 **To retry, run the same submit command again** (without `-c`). Finished
 (including flagged) and rejected structures are skipped, and so are finished
@@ -357,7 +377,8 @@ These tests use stub versions of Phenix, qFit, `sbatch`, `squeue` and
 `apptainer`, so they run anywhere in seconds. They check the pipeline logic
 (markers, resume, failure reporting, SLURM arrays and dependencies, container
 calls, when input fixes run and how they are recorded, the assessment's
-geometry checks, outputs and decisions on fake maps), not the science. The
+geometry checks, outputs and decisions on fake maps, and that the dashboard
+serves its pages only with the token and changes nothing), not the science. The
 reflection fixes need Phenix's iotbx and were checked on real entries (4J79,
 4CZX, 4CW9, 4J82, 1F4N, 3WWF, 3QNM, 1N0Q, 1XI3, 7RUO, 3ECF, 4LG8). The
 assessment's density checks need iotbx too and were checked on three runs

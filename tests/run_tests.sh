@@ -388,6 +388,59 @@ check "swapped symmetric atom names are not a shift" contains "${T}/out12" "^swa
 check "truncated input: compared on the atoms it had, added atoms reported" contains "${T}/out12" "^trunc 6 - rebuilt_from_truncated 3 (CD,OE1,OE2) 0.90 0.90 0.00 0.10$"
 check "no side chain in the input: the note is the only check" contains "${T}/out12" "^trunc 7 - rebuilt_from_truncated 4 (CG,CD,OE1,OE2) - - - 0.30$"
 
+echo "13. status.sh -t and the read-only dashboard"
+R="${T}/run8"
+bash "${REPO}/status.sh" -r "${R}" -t > "${T}/status13"
+check "status -t: header, 13 columns on every line" bash -c "head -1 '${T}/status13' | grep -q '^id	state	stage	detail	pre_rfree' && [ \"\$(awk -F'\t' '{print NF}' '${T}/status13' | sort -u)\" = 13 ]"
+check "status -t: same states as the normal output" bash -c "[ \"\$(tail -n +2 '${T}/status13' | cut -f1-3 | tr '\t' ' ')\" = \"\$(bash '${REPO}/status.sh' -r '${R}' | sed -n '2,/^\$/p' | sed '/^\$/d' | awk '{print \$1, \$2, \$3}')\" ]"
+check "status -t: rejected reason and log in their own columns" bash -c "awk -F'\t' '\$1 == \"2XYZ\" && \$2 == \"rejected\" && \$12 ~ /R-free/ && \$13 ~ /logs\/pre_qfit.log\$/' '${T}/status13' | grep -q ."
+check "status -t: R-free columns" bash -c "awk -F'\t' '\$1 == \"1ABC\" && \$5 == \"0.2200\" && \$6 == \"0.2450\" && \$7 == \"+0.0250\"' '${T}/status13' | grep -q ."
+# The dashboard, on the test folder (all runs above): every page, the token, nothing written.
+printf 'attention=\nresidues=3\nflagged_residues=1\n' > "${R}/structures/1ABC/1abc_assessment.txt"
+printf 'chain\tresidue\tresname\tissues\treason\tnotes\nA\t2\tSER\toccupancy_sum\tsum 1.10\t\n' \
+  > "${R}/structures/1ABC/1abc_assessment.tsv"
+touch "${T}/before13"; sleep 1
+python3 "${REPO}/gui/dashboard.py" "${T}" > "${T}/dash13" 2>&1 & DASH=$!
+for _ in $(seq 50); do grep -q token= "${T}/dash13" && break; sleep 0.1; done
+URL=$(grep -o 'http://localhost:[0-9]*/?token=[^ ]*' "${T}/dash13")
+cat > "${T}/get.py" <<'EOF'
+import sys, urllib.request, urllib.error, http.cookiejar
+base, token, out = sys.argv[1], sys.argv[2], sys.argv[3]
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+def get(path, method="GET"):
+    try:
+        r = op.open(urllib.request.Request(base + path, method=method), timeout=30)
+        return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+with open(out, "w") as f:
+    f.write("notoken %d\n" % get("/")[0])
+    c, body = get("/?token=" + token)          # redirected, cookie set
+    f.write("login %d %d\n" % (c, len(cj)))
+    for name, path in [("runs", "/"), ("run", "/run/run8"), ("s_rej", "/run/run8/s/2XYZ"),
+                       ("s_qa", "/run/run8/s/1ABC"), ("log", "/run/run8/s/2XYZ/log/pre_qfit"),
+                       ("trav", "/run/run8/s/..%2F..%2Frun_info/log/pre_qfit"),
+                       ("trav2", "/run/run8/s/2XYZ/log/..%2F..%2F..%2Frun_info%2Fconfig.sh"),
+                       ("noid", "/run/run8/s/9ZZZ"), ("norun", "/run/nope")]:
+        c, body = get(path)
+        open(out + "." + name, "w").write(body)
+        f.write("%s %d\n" % (name, c))
+    f.write("post %d\n" % get("/", "POST")[0])
+EOF
+python3 "${T}/get.py" "${URL%%/?token=*}" "${URL##*token=}" "${T}/get13"
+kill ${DASH} 2>/dev/null; wait ${DASH} 2>/dev/null
+check "dashboard: prints the link and the ssh tunnel" bash -c "[ -n '${URL}' ] && grep -q 'ssh -N -L' '${T}/dash13'"
+check "dashboard: refused without the token" contains "${T}/get13" "^notoken 403$"
+check "dashboard: token link sets a cookie" contains "${T}/get13" "^login 200 1$"
+check "dashboard: runs page lists the runs in the folder" bash -c "grep -q \"href='/run/run1'\" '${T}/get13.runs' && grep -q \"href='/run/run8'\" '${T}/get13.runs' && grep -q '^runs 200$' '${T}/get13'"
+check "dashboard: run page shows each structure with its state" bash -c "grep -q \"data-state='rejected' data-att='0' data-id='2XYZ'\" '${T}/get13.run' && grep -q \"data-state='flagged' data-att='1' data-id='1ABC'\" '${T}/get13.run'"
+check "dashboard: structure page shows the reason and log" bash -c "grep -q 'R-free' '${T}/get13.s_rej' && grep -q 'pre_qfit log, last' '${T}/get13.s_rej'"
+check "dashboard: structure page shows the assessment" bash -c "grep -q 'Flagged residues (1)' '${T}/get13.s_qa' && grep -q 'occupancy_sum' '${T}/get13.s_qa' && grep -q 'Files' '${T}/get13.s_qa'"
+check "dashboard: full log" bash -c "grep -q '^log 200$' '${T}/get13' && [ -s '${T}/get13.log' ]"
+check "dashboard: nothing outside the run's IDs and logs is served" test "$(grep -c '^\(trav\|trav2\|noid\|norun\) 404$' "${T}/get13")" = 4
+check "dashboard: read-only (POST refused, no file changed)" bash -c "grep -q '^post 405$' '${T}/get13' && [ -z \"\$(find '${T}'/run* -newer '${T}/before13')\" ]"
+
 echo
 echo "${PASS} passed, ${FAIL} failed"
 [ ${FAIL} -eq 0 ]
