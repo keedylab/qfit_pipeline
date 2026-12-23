@@ -152,6 +152,7 @@ check "three arrays submitted" test "$(ls "${T}"/sbatch_*.args | wc -l | tr -d '
 check "pre array 1-2%100, 1 cpu" bash -c "grep -q -- '--array=1-2%100' '${T}/sbatch_101.args' && grep -q -- '--cpus-per-task=1' '${T}/sbatch_101.args'"
 check "qfit after pre (aftercorr:101)" contains "${T}/sbatch_102.args" "^--dependency=aftercorr:101$"
 check "post after qfit (aftercorr:102)" contains "${T}/sbatch_103.args" "^--dependency=aftercorr:102$"
+check "later tasks are never cancelled by SLURM" bash -c "grep -q '^--kill-on-invalid-dep=no$' '${T}/sbatch_102.args' && ! grep -q 'kill-on-invalid-dep=yes' '${T}'/sbatch_10*.args"
 check "qfit array 3 cpus, 18G" bash -c "grep -q -- '--cpus-per-task=3' '${T}/sbatch_102.args' && grep -q -- '--mem=18G' '${T}/sbatch_102.args'"
 check "job ids recorded without cluster suffix" contains "${R}"/run_info/submissions/*/jobs.txt "^qfit=102$"
 ids_file=$(ls "${R}"/run_info/submissions/*/ids.txt)
@@ -180,6 +181,20 @@ STUB_QUEUE=$'104_2 RUNNING\n106_[1-2%100] PENDING\n999_1 PENDING' \
 check "resubmit: structure with a running task skipped" contains "${T}/out6k" "Skipping 2XYZ: job 104_2 is running"
 check "resubmit: pending tasks of the taken-over structure cancelled, only those" bash -c "[ \"\$(tr '\n' ' ' < '${T}/scancel.args')\" = '--state=PENDING 106_1 ' ]"
 check "resubmit: taken-over structure submitted" bash -c "grep -q 'Structures: 1 to run' '${T}/out6k' && [ \"\$(cat \$(ls -d '${R}'/run_info/submissions/*/ | tail -n 1)ids.txt)\" = 1ABC ]"
+
+# A failed stage: the task still ends successfully for SLURM, the failure is in
+# the status files, and the next stage's task stops at once.
+R="${T}/run6f"
+bash "${REPO}/submit_slurm.sh" -r "${R}" -c "${T}/config.sh" "${T}/ids.txt" > /dev/null 2>&1
+ids_file=$(ls "${R}"/run_info/submissions/*/ids.txt)
+task() { QFIT_PIPELINE_REPO="${REPO}" SLURM_ARRAY_JOB_ID=8 SLURM_ARRAY_TASK_ID=$2 SLURM_CPUS_PER_TASK=2 \
+  bash "${REPO}/lib/slurm_task.sh" "$1" "${R}" "${ids_file}" 2> "${T}/task6f.err" > /dev/null; }
+task pre_qfit 1 && task pre_qfit 2
+STUB_FAIL_QFIT=2xyz task qfit 2; rc_fail=$?
+check "failed stage: task exits 0, failure recorded" bash -c "[ ${rc_fail} = 0 ] && [ -f '${R}/structures/2XYZ/status/qfit.failed' ] && grep -q '2XYZ qfit: exit code 3; recorded in' '${T}/task6f.err'"
+task post_qfit 2; rc_next=$?
+check "next stage after a failure: exits 0, does not run" bash -c "[ ${rc_next} = 0 ] && grep -q 'previous stage qfit is not done' '${R}/structures/2XYZ/status/post_qfit.failed' && [ ! -f '${R}/structures/2XYZ/status/post_qfit.done' ]"
+check "status: still failed at qfit" contains <(bash "${REPO}/status.sh" -r "${R}") "^2XYZ  *failed  *qfit "
 
 echo "7. Container mode and environment checks"
 R="${T}/run7"; touch "${T}/image.sif"; cfg "${T}/config_c.sh" "${T}/image.sif"
