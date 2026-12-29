@@ -1,7 +1,9 @@
 #!/bin/bash
 # Submits the pipeline to SLURM as three job arrays (pre_qfit -> qfit -> post_qfit).
 # Task i of each array handles the i-th structure, and only starts once task i
-# of the previous array succeeded (--dependency=aftercorr).
+# of the previous array has ended (--dependency=aftercorr). Tasks always end
+# successfully for SLURM (lib/slurm_task.sh); whether a stage worked is in
+# the status files, and a stage only runs if the previous one is done.
 set -uo pipefail
 REPO=$(cd "$(dirname "$0")" && pwd)
 
@@ -80,7 +82,10 @@ submit() {  # submit STAGE CPUS MEM TIME LIMIT DEPENDENCY_JOB
         --array="1-${N_TODO}%${limit}"
         --cpus-per-task="${cpus}" --mem="${mem}" --time="${time}"
         --output="${SUB_DIR}/slurm/${stage}_%a.out")
-  [ -n "${dep}" ] && args+=(--dependency="aftercorr:${dep}" --kill-on-invalid-dep=yes)
+  # --kill-on-invalid-dep=no: if a task is killed (out of memory or time),
+  # the later tasks stay pending instead of being cancelled; the next
+  # submit_slurm.sh takes them over.
+  [ -n "${dep}" ] && args+=(--dependency="aftercorr:${dep}" --kill-on-invalid-dep=no)
   args+=("${REPO}/lib/slurm_task.sh" "${stage}" "${RUN_DIR}" "${TODO_FILE}")
   echo "sbatch ${args[*]}" >> "${SUB_DIR}/sbatch_commands.txt"
   if ${DRY_RUN}; then

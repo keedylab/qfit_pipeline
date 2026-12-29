@@ -166,6 +166,11 @@ ID         STATE        STAGE      DETAIL
 `-l failed` (or `flagged`, `rejected`, `interrupted`, `pending`, ...) prints
 just those IDs. `-l fixed` lists the structures with input fixes.
 
+`status.sh` is the record of what worked. On SLURM, every task ends as
+COMPLETED in `sacct` whatever happened to its stage, so that one structure's
+failure never holds back or cancels the tasks of other structures; a stage
+whose previous stage is not done stops at once and says so in its log.
+
 **To retry, run the same submit command again** (without `-c`). Finished
 (including flagged) and rejected structures are skipped, and so are finished
 stages: a structure that failed in
@@ -174,9 +179,8 @@ stages: a structure that failed in
 You can resubmit while jobs of the run are still running or queued, and
 nothing runs twice. A structure with a running job is skipped; running tasks
 are never cancelled. A structure whose jobs are all still waiting in the
-queue (e.g. `post_qfit` tasks held back until a slow qFit task of the same
-launch finishes, or stuck behind a dependency that will never be met) is
-taken over: its pending tasks are cancelled (`scancel`, listed in the
+queue (e.g. stuck behind a task that was killed for running out of memory
+or time) is taken over: its pending tasks are cancelled (`scancel`, listed in the
 launch's `cancelled_tasks.txt`) and it is submitted in the new launch. `-n`
 shows what would be cancelled without cancelling anything.
 
